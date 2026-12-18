@@ -1,0 +1,87 @@
+{
+  "timestamp_utc": "2026-12-18T21:53:09Z",
+  "environment": {
+    "os": "Windows-10-10.0.19045-SP0",
+    "python": "3.11.5",
+    "db_mode": "wal",
+    "scope_note": "Single-host localhost SQLite WAL benchmark; NOT a distributed cluster SLA."
+  },
+  "pipeline_ingest": {
+    "events": 720,
+    "elapsed_ms": 187.57,
+    "events_per_sec_end_to_end_wal": 3838.6,
+    "alerts_triggered": 22,
+    "geo_fence_violations": 8,
+    "outbox_created": 29,
+    "scd2_transitions": 22,
+    "detector_latency_ms": {
+      "mean": 0.0242,
+      "p50": 0.0218,
+      "p95": 0.0427,
+      "p99": 0.0539,
+      "max": 0.0786
+    }
+  },
+  "http_gateway": {
+    "workers": 8,
+    "requests": 240,
+    "errors": 0,
+    "elapsed_s": 1.461,
+    "req_per_sec": 164.3,
+    "overall_latency_ms": {
+      "mean": 47.812,
+      "p50": 45.168,
+      "p95": 77.8288,
+      "p99": 88.5352,
+      "max": 94.079
+    },
+    "by_route_ms": {
+      "/health": {
+        "count": 40,
+        "p50": 37.7274,
+        "p95": 62.4449,
+        "p99": 73.0498
+      },
+      "/api/alerts?limit=50": {
+        "count": 40,
+        "p50": 43.9744,
+        "p95": 59.3952,
+        "p99": 62.1698
+      },
+      "/api/gis/geojson?trails=0": {
+        "count": 40,
+        "p50": 57.6284,
+        "p95": 80.3733,
+        "p99": 82.8137
+      },
+      "/api/gis/nearest?lat=30.5928&lon=114.3055&k=3": {
+        "count": 40,
+        "p50": 44.7671,
+        "p95": 74.0284,
+        "p99": 89.0714
+      },
+      "/api/scd2/as-of?ts=2026-12-01T00:20:00Z&table=truck": {
+        "count": 40,
+        "p50": 39.7743,
+        "p95": 82.6217,
+        "p99": 88.5352
+      },
+      "/api/recommend?skills=kafka,flink,spark&k=5": {
+        "count": 40,
+        "p50": 48.4906,
+        "p95": 73.7514,
+        "p99": 87.6191
+      }
+    }
+  },
+  "saga_concurrency": {
+    "threads": 20,
+    "initial_stock": 5,
+    "completed": 5,
+    "out_of_stock": 15,
+    "final_available_qty": 0,
+    "final_reserved_qty": 0,
+    "oversold": false,
+    "elapsed_ms": 106.01
+  }
+}

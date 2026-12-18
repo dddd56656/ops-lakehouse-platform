@@ -29,6 +29,20 @@ from ops_platform.auth import (
 )
 from ops_platform.cli import run_demo
 from ops_platform.db import OpsDatabase
+from ops_platform.geo_gis import (
+    GeoGISService,
+    UniformGridSpatialIndex,
+    build_geojson_feature_collection,
+    haversine_m,
+    point_in_polygon,
+)
+from ops_platform.observability import (
+    CircuitBreaker,
+    CircuitBreakerOpenError,
+    TokenBucketRateLimiter,
+    parse_traceparent,
+)
+from ops_platform.openapi import build_openapi_spec
 from ops_platform.pipeline import (
     ConflictError,
     InvalidStateTransitionError,
@@ -39,13 +53,14 @@ from ops_platform.pipeline import (
 )
 from ops_platform.recommender import (
     LogisticRegressionL2,
+    RecommenderService,
     TfidfVectorizerLite,
     compute_roc_auc,
     ndcg_at_k,
     precision_at_k,
     recall_at_k,
-    RecommenderService,
 )
+from ops_platform.saga import InventorySagaService
 from ops_platform.server import create_platform_server
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -227,8 +242,11 @@ class TestClosedLoopPipelineAndSCD2(unittest.TestCase):
             events = generate_truck_telemetry(seed=42, num_trucks=6, steps=60)
             res = pipe.ingest_telemetry(events, tenant_id="tenant-a", escalate_orders=True)
             self.assertEqual(res["ingested"], 360)
-            self.assertEqual(res["alerts_triggered"], 14)
-            self.assertEqual(res["alerts_by_rule"], {"low_fuel": 6, "off_route": 6, "prolonged_stop": 2})
+            self.assertEqual(res["alerts_by_rule"]["low_fuel"], 6)
+            self.assertEqual(res["alerts_by_rule"]["off_route"], 6)
+            self.assertEqual(res["alerts_by_rule"]["prolonged_stop"], 2)
+            self.assertGreaterEqual(res["alerts_by_rule"].get("geo_fence_violation", 0), 1)
+            self.assertEqual(res["alerts_triggered"], 14 + res["geo_fence_violations"])
 
             # Baseline & single-sample glitch trucks produce 0 alerts
             by_truck = pipe.list_alerts(tenant_id="tenant-a")["summary"]["by_truck"]
@@ -475,7 +493,8 @@ class TestLiveHTTPGatewayAndDashboard(unittest.TestCase):
                     body={"num_trucks": 6, "steps": 60, "seed": 42, "escalate_orders": True},
                 )
                 self.assertEqual(c_sim, 200)
-                self.assertEqual(b_sim["alerts_triggered"], 14)
+                self.assertGreaterEqual(b_sim["alerts_triggered"], 14)
+                self.assertGreaterEqual(b_sim["geo_fence_violations"], 1)
                 _, ord_after = _http_call("GET", f"{base}/api/orders/{oid}", token=op_tok["access_token"])
                 self.assertEqual(ord_after["order"]["status"], "DELAYED")
 
@@ -564,12 +583,189 @@ class TestInfraAndBlueprintValidation(unittest.TestCase):
     def test_cli_demo_end_to_end(self) -> None:
         summary = run_demo(use_temp=True)
         self.assertEqual(summary["journal_mode"], "wal")
-        self.assertEqual(summary["ingest"]["alerts_triggered"], 14)
+        self.assertGreaterEqual(summary["ingest"]["alerts_triggered"], 14)
+        self.assertGreaterEqual(summary["ingest"]["geo_fence_violations"], 1)
         self.assertEqual(summary["replay"]["alerts_triggered"], 0)
         self.assertEqual(summary["outbox_metrics"]["dead_letter"], 0)
         self.assertEqual(summary["dlq_replayed"], 1)
         self.assertTrue(summary["scd2_audit"]["is_valid"])
         self.assertGreater(summary["recommender"]["lr_ranker"]["auc"], 0.70)
+        self.assertEqual(summary["saga_race_completed"], 5)
+        self.assertEqual(summary["saga_race_final_qty"], 0)
+        self.assertGreaterEqual(summary["openapi_paths"], 25)
+
+
+class TestV2GISAndSagaAndObservability(unittest.TestCase):
+    def test_geofence_ray_casting_haversine_spatial_index_and_geojson(self) -> None:
+        square = ((30.0, 114.0), (30.0, 115.0), (31.0, 115.0), (31.0, 114.0))
+        self.assertTrue(point_in_polygon(30.5, 114.5, square))
+        self.assertFalse(point_in_polygon(32.0, 114.5, square))
+        self.assertTrue(point_in_polygon(30.0, 114.5, square))  # boundary
+
+        # ~1 degree latitude ≈ 111.19 km
+        d_lat = haversine_m(30.0, 114.0, 31.0, 114.0)
+        self.assertAlmostEqual(d_lat / 1000.0, 111.19, delta=0.5)
+
+        # Uniform-grid k-nearest MUST match exact brute-force ranking
+        import random
+        rng = random.Random(123)
+        idx = UniformGridSpatialIndex(cell_deg=0.5)
+        pts = []
+        for i in range(60):
+            lat = 29.0 + rng.uniform(0.0, 4.0)
+            lon = 113.0 + rng.uniform(0.0, 4.0)
+            pts.append((f"P-{i:02d}", lat, lon))
+            idx.insert(f"P-{i:02d}", lat, lon)
+        q_lat, q_lon = 30.8, 114.9
+        grid_res = [r["id"] for r in idx.k_nearest(q_lat, q_lon, k=5)]
+        brute_res = [
+            pid for pid, _, _ in sorted(pts, key=lambda x: (haversine_m(q_lat, q_lon, x[1], x[2]), x[0]))[:5]
+        ]
+        self.assertEqual(grid_res, brute_res)
+
+        fc = build_geojson_feature_collection(
+            [{"fence_id": "F1", "name": "Z", "fence_type": "restricted", "tenant_id": "tenant-a", "polygon": [[30.0, 114.0], [30.0, 115.0], [31.0, 115.0], [31.0, 114.0]]}],
+            [{"truck_id": "T1", "lat": 30.5, "lon": 114.5, "health_state": "ALERTING"}],
+        )
+        self.assertEqual(fc["type"], "FeatureCollection")
+        poly_coords = fc["features"][0]["geometry"]["coordinates"][0]
+        self.assertEqual(poly_coords[0], poly_coords[-1])  # closed RFC 7946 ring
+        self.assertEqual(poly_coords[0], [114.0, 30.0])  # [lon, lat] order
+
+    def test_inventory_saga_compensation_and_20_thread_zero_oversell(self) -> None:
+        with OpsDatabase(":memory:") as db:
+            pipe = OpsPipelineService(db)
+            saga = InventorySagaService(db, pipe)
+            saga.set_stock(tenant_id="tenant-a", sku="RACE-5", name="Race SKU", available_qty=5, price_cents=2500)
+
+            # Payment failure triggers automatic RELEASE_STOCK compensation
+            comp = saga.execute_order_saga(
+                idempotency_key="saga-comp-1",
+                tenant_id="tenant-a",
+                sku="RACE-5",
+                qty=2,
+                simulate_payment_fail=True,
+                actor="tester",
+            )
+            self.assertEqual(comp["saga"]["status"], "COMPENSATED")
+            self.assertEqual([s["step"] for s in comp["saga"]["steps"]], ["RESERVE_STOCK", "CREATE_PAYMENT_INTENT", "COMPENSATE_RELEASE_STOCK"])
+            inv_mid = saga.list_inventory(tenant_id="tenant-a")[0]
+            self.assertEqual((inv_mid["available_qty"], inv_mid["reserved_qty"]), (5, 0))
+
+            # 20 concurrent threads vying for 5 items -> EXACTLY 5 COMPLETED, 15 FAILED_OUT_OF_STOCK, 0 negative!
+            outcomes: list[str] = []
+            lock = threading.Lock()
+            barrier = threading.Barrier(20)
+
+            def _worker(i: int) -> None:
+                barrier.wait()
+                r = saga.execute_order_saga(
+                    idempotency_key=f"race-ord-{i}",
+                    tenant_id="tenant-a",
+                    sku="RACE-5",
+                    qty=1,
+                    actor=f"buyer-{i}",
+                )
+                with lock:
+                    outcomes.append(r["saga"]["status"])
+
+            threads = [threading.Thread(target=_worker, args=(i,)) for i in range(20)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+
+            self.assertEqual(outcomes.count("COMPLETED"), 5)
+            self.assertEqual(outcomes.count("FAILED_OUT_OF_STOCK"), 15)
+            inv_end = saga.list_inventory(tenant_id="tenant-a")[0]
+            self.assertEqual((inv_end["available_qty"], inv_end["reserved_qty"]), (0, 0))
+
+    def test_circuit_breaker_traceparent_metrics_openapi_and_rate_limit_429(self) -> None:
+        # Circuit breaker state machine: CLOSED -> OPEN -> HALF_OPEN -> CLOSED
+        fake_now = [100.0]
+        cb = CircuitBreaker("test-pay", failure_threshold=2, recovery_timeout_s=10.0, clock=lambda: fake_now[0])
+        self.assertEqual(cb.state, "CLOSED")
+        for _ in range(2):
+            with self.assertRaises(RuntimeError):
+                cb.call(lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+        self.assertEqual(cb.state, "OPEN")
+        with self.assertRaises(CircuitBreakerOpenError):
+            cb.call(lambda: "nope")
+        fake_now[0] = 111.0
+        self.assertEqual(cb.state, "HALF_OPEN")
+        self.assertEqual(cb.call(lambda: "ok"), "ok")
+        self.assertEqual(cb.state, "CLOSED")
+
+        # Token-bucket rate limiter
+        rl = TokenBucketRateLimiter(rate_per_sec=1.0, burst=2, clock=lambda: fake_now[0])
+        self.assertTrue(rl.allow("ip")[0])
+        self.assertTrue(rl.allow("ip")[0])
+        allowed, retry = rl.allow("ip")
+        self.assertFalse(allowed)
+        self.assertGreater(retry, 0.0)
+
+        # W3C traceparent parsing
+        tid, sid = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+        self.assertEqual(tid, "4bf92f3577b34da6a3ce929d0e0e4736")
+        self.assertEqual(sid, "00f067aa0ba902b7")
+
+        # OpenAPI 3.1.0 validation
+        spec = build_openapi_spec()
+        self.assertEqual(spec["openapi"], "3.1.0")
+        self.assertIn("BearerAuth", spec["components"]["securitySchemes"])
+        for req_path in ("/health", "/metrics", "/openapi.json", "/api/gis/geojson", "/api/saga/orders", "/api/recommend/eval"):
+            self.assertIn(req_path, spec["paths"])
+
+        # Live HTTP server: 429 rate limiting, traceparent header, /metrics exposition, /openapi.json
+        with tempfile.TemporaryDirectory() as tmp:
+            server, ctx = create_platform_server(
+                host="127.0.0.1",
+                port=0,
+                db_path=Path(tmp) / "v2.db",
+                seed_demo=True,
+                quiet=True,
+                pbkdf2_iterations=20_000,
+                rate_limit_rps=0.1,
+                rate_limit_burst=3,
+            )
+            th = threading.Thread(target=server.serve_forever, daemon=True)
+            th.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                # 1st..3rd allowed, 4th returns 429!
+                statuses = []
+                for _ in range(4):
+                    c, _ = _http_call(
+                        "GET",
+                        f"{base}/api/alerts",
+                        headers={"traceparent": "00-11112222333344445555666677778888-aaaabbbbccccdddd-01"},
+                    )
+                    statuses.append(c)
+                self.assertEqual(statuses, [401, 401, 401, 429])
+
+                # Trace ID persisted in audit_logs for unauthorized call
+                logs = ctx.db.list_audit_logs(event_type="auth.unauthorized")
+                self.assertTrue(any(l["trace_id"] == "11112222333344445555666677778888" for l in logs))
+
+                # Prometheus /metrics endpoint (exempt from tight API limiter)
+                with urlopen(f"{base}/metrics", timeout=10) as resp:
+                    text = resp.read().decode("utf-8")
+                    self.assertEqual(resp.status, 200)
+                self.assertIn("# TYPE ops_http_requests_total counter", text)
+                self.assertIn("# TYPE ops_http_request_duration_seconds histogram", text)
+                self.assertIn('le="+Inf"', text)
+                self.assertIn("ops_http_rate_limited_total", text)
+                self.assertIn("ops_circuit_breaker_state", text)
+
+                # Dashboard HTML includes inline SVG map & zero external CDN
+                c_html, html = _http_call("GET", f"{base}/")
+                self.assertEqual(c_html, 200)
+                self.assertIn('id="gisMap"', html)
+                self.assertNotIn("https://cdn.", html)
+            finally:
+                server.shutdown()
+                server.server_close()
+                ctx.close()
 
 
 if __name__ == "__main__":

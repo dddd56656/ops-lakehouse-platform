@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     resource_type TEXT,
     resource_id TEXT,
     outcome TEXT NOT NULL DEFAULT 'ok',
+    trace_id TEXT,
     detail_json TEXT NOT NULL DEFAULT '{}',
     created_at REAL NOT NULL
 );
@@ -108,6 +109,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     status TEXT NOT NULL DEFAULT 'OPEN',
     acknowledged_by TEXT,
     acknowledged_at REAL,
+    trace_id TEXT,
     message TEXT NOT NULL,
     details_json TEXT NOT NULL
 );
@@ -167,6 +169,7 @@ CREATE TABLE IF NOT EXISTS outbox_events (
     replay_count INTEGER NOT NULL DEFAULT 0,
     next_retry_at REAL NOT NULL,
     last_error TEXT,
+    trace_id TEXT,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     delivered_at REAL
@@ -287,6 +290,59 @@ CREATE TABLE IF NOT EXISTS user_interactions (
 
 CREATE INDEX IF NOT EXISTS idx_interactions_split_user
     ON user_interactions (split, user_id);
+
+-- 6. Municipal GIS Geo-Fences
+CREATE TABLE IF NOT EXISTS geo_fences (
+    fence_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    fence_type TEXT NOT NULL CHECK (fence_type IN ('depot', 'delivery_zone', 'restricted')),
+    polygon_json TEXT NOT NULL,
+    min_lat REAL NOT NULL,
+    max_lat REAL NOT NULL,
+    min_lon REAL NOT NULL,
+    max_lon REAL NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_geo_fences_tenant
+    ON geo_fences (tenant_id, active);
+
+-- 7. Inventory Reservation Saga & Compensation
+CREATE TABLE IF NOT EXISTS inventory_items (
+    tenant_id TEXT NOT NULL,
+    sku TEXT NOT NULL,
+    name TEXT NOT NULL,
+    available_qty INTEGER NOT NULL CHECK (available_qty >= 0),
+    reserved_qty INTEGER NOT NULL CHECK (reserved_qty >= 0),
+    price_cents INTEGER NOT NULL CHECK (price_cents >= 0),
+    version INTEGER NOT NULL DEFAULT 1,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (tenant_id, sku)
+);
+
+CREATE TABLE IF NOT EXISTS saga_instances (
+    saga_id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    tenant_id TEXT NOT NULL,
+    sku TEXT NOT NULL,
+    qty INTEGER NOT NULL CHECK (qty > 0),
+    amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+    truck_id TEXT,
+    status TEXT NOT NULL,
+    current_step TEXT NOT NULL,
+    order_id TEXT,
+    payment_ref TEXT,
+    error_message TEXT,
+    steps_json TEXT NOT NULL,
+    trace_id TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_saga_tenant_created
+    ON saga_instances (tenant_id, created_at DESC);
 """
 
 
@@ -315,6 +371,11 @@ class OpsDatabase:
             mode = str(mode_row[0]).lower() if mode_row else "unknown"
             self.conn.execute("PRAGMA synchronous = NORMAL")
             self.conn.executescript(SCHEMA_SQL)
+            # Idempotent column migration for existing v1.0 SQLite databases
+            for tbl in ("audit_logs", "alerts", "outbox_events"):
+                cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if "trace_id" not in cols:
+                    self.conn.execute(f"ALTER TABLE {tbl} ADD COLUMN trace_id TEXT")
             return mode
 
     @contextmanager
@@ -342,6 +403,7 @@ class OpsDatabase:
         resource_type: str | None = None,
         resource_id: str | None = None,
         outcome: str = "ok",
+        trace_id: str | None = None,
         detail: dict[str, Any] | str | None = None,
         now: float | None = None,
         conn: sqlite3.Connection | None = None,
@@ -360,11 +422,11 @@ class OpsDatabase:
         else:
             detail_json = json.dumps({"note": str(detail)}, ensure_ascii=False, sort_keys=True)
 
-        params = (event_type, actor, tenant_id, resource_type, resource_id, outcome, detail_json, ts)
+        params = (event_type, actor, tenant_id, resource_type, resource_id, outcome, trace_id, detail_json, ts)
         sql = """
             INSERT INTO audit_logs
-                (event_type, actor, tenant_id, resource_type, resource_id, outcome, detail_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (event_type, actor, tenant_id, resource_type, resource_id, outcome, trace_id, detail_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
         if conn is not None:
             conn.execute(sql, params)
@@ -393,7 +455,7 @@ class OpsDatabase:
             rows = self.conn.execute(
                 f"""
                 SELECT id, event_type, actor, tenant_id, resource_type, resource_id,
-                       outcome, detail_json, created_at
+                       outcome, trace_id, detail_json, created_at
                 FROM audit_logs
                 {where}
                 ORDER BY id DESC
@@ -426,6 +488,9 @@ class OpsDatabase:
             "dim_truck_scd2",
             "items",
             "user_interactions",
+            "geo_fences",
+            "inventory_items",
+            "saga_instances",
         )
         counts: dict[str, int] = {}
         with self.lock:

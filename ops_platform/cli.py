@@ -251,7 +251,49 @@ def run_demo(*, db_path: str | Path | None = None, use_temp: bool = True) -> dic
             )
             print(f"  weights={rec_eval['lr_training']['weights']}")
 
-            print("=== [6/6] Live HTTP Gateway RBAC Smoke Across All 5 Domains ===")
+            print("=== [6/7] GIS Geo-Fencing, Inventory Saga (20-Thread Race), Metrics & OpenAPI ===")
+            gis_fc = ctx.gis.build_geojson(tenant_id="tenant-a")
+            nearest = ctx.gis.find_nearest_trucks(30.5928, 114.3055, k=2, tenant_id="tenant-a")
+            ctx.saga.set_stock(tenant_id="tenant-a", sku="DEMO-FLASH", name="Flash Demo SKU", available_qty=5, price_cents=1000)
+            comp_res = ctx.saga.execute_order_saga(
+                idempotency_key="demo-saga-comp",
+                tenant_id="tenant-a",
+                sku="DEMO-FLASH",
+                qty=2,
+                simulate_payment_fail=True,
+                actor="operator",
+            )
+            assert comp_res["saga"]["status"] == "COMPENSATED"
+            race_outcomes = []
+            barrier = threading.Barrier(20)
+            def _race(i: int) -> None:
+                barrier.wait()
+                r = ctx.saga.execute_order_saga(
+                    idempotency_key=f"demo-race-{i}",
+                    tenant_id="tenant-a",
+                    sku="DEMO-FLASH",
+                    qty=1,
+                    actor=f"buyer-{i}",
+                )
+                race_outcomes.append(r["saga"]["status"])
+            threads = [threading.Thread(target=_race, args=(i,)) for i in range(20)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+            flash_after = next(x for x in ctx.saga.list_inventory(tenant_id="tenant-a") if x["sku"] == "DEMO-FLASH")
+            assert race_outcomes.count("COMPLETED") == 5 and flash_after["available_qty"] == 0
+            print(
+                f"  gis: features={len(gis_fc['features'])} fence_violations={ing1['geo_fence_violations']} "
+                f"nearest={nearest[0]['truck_id']}({nearest[0]['distance_m']}m)"
+            )
+            print(
+                f"  saga: compensated={comp_res['saga']['status']} | race(20t/5stock): "
+                f"completed={race_outcomes.count('COMPLETED')} oos={race_outcomes.count('FAILED_OUT_OF_STOCK')} "
+                f"final_qty={flash_after['available_qty']}"
+            )
+
+            print("=== [7/7] Live HTTP Gateway RBAC + /metrics + /openapi.json Smoke ===")
             c_unauth, _ = _http_json("GET", f"{base_url}/api/alerts")
             c_ext_ord, _ = _http_json("GET", f"{base_url}/api/orders", token=ext_pair.access_token)
             c_ext_apod, b_apod = _http_json("GET", f"{base_url}/api/nasa/apod?count=2", token=ext_pair.access_token)
@@ -260,16 +302,24 @@ def run_demo(*, db_path: str | Path | None = None, use_temp: bool = True) -> dic
             c_analyst_rec, _ = _http_json("GET", f"{base_url}/api/recommend/eval?k=5", token=analyst_pair.access_token)
             c_op_scd2, _ = _http_json("GET", f"{base_url}/api/scd2/audit", token=op_pair.access_token)
             c_op_alerts, _ = _http_json("GET", f"{base_url}/api/alerts", token=op_pair.access_token)
-            assert (c_unauth, c_ext_ord, c_ext_apod, c_op_cross, c_admin_audit, c_analyst_rec, c_op_scd2, c_op_alerts) == (
-                401, 403, 200, 403, 200, 200, 200, 200
+            c_gis, _ = _http_json("GET", f"{base_url}/api/gis/geojson", token=op_pair.access_token)
+            c_inv, _ = _http_json("GET", f"{base_url}/api/inventory", token=op_pair.access_token)
+            c_oa, b_oa = _http_json("GET", f"{base_url}/openapi.json")
+            with urlopen(f"{base_url}/metrics", timeout=10) as mresp:
+                metrics_txt = mresp.read().decode("utf-8")
+                c_met = mresp.status
+            assert "ops_http_requests_total" in metrics_txt and b_oa["openapi"] == "3.1.0"
+            assert (c_unauth, c_ext_ord, c_ext_apod, c_op_cross, c_admin_audit, c_analyst_rec, c_op_scd2, c_op_alerts, c_gis, c_inv, c_oa, c_met) == (
+                401, 403, 200, 403, 200, 200, 200, 200, 200, 200, 200, 200
             )
             print(
                 f"  http: unauth={c_unauth}, ext_orders={c_ext_ord}, ext_apod={c_ext_apod} "
                 f"({b_apod['_meta']['client_contract']}), cross_tenant={c_op_cross}, "
-                f"alerts={c_op_alerts}, scd2_audit={c_op_scd2}, rec_eval={c_analyst_rec}, "
-                f"audit_logs={c_admin_audit} (rows={b_audit['count']})"
+                f"alerts={c_op_alerts}, gis={c_gis}, inventory={c_inv}, scd2_audit={c_op_scd2}, "
+                f"rec_eval={c_analyst_rec}, audit_logs={c_admin_audit} (rows={b_audit['count']}), "
+                f"openapi={b_oa['openapi']}(paths={len(b_oa['paths'])}), metrics={c_met}"
             )
-            print("=== DEMO COMPLETE: ALL CLOSED-LOOP CHECKS PASSED ===")
+            print("=== DEMO COMPLETE: ALL v2.0 CLOSED-LOOP CHECKS PASSED ===")
             return {
                 "journal_mode": ctx.db.journal_mode,
                 "ingest": ing1,
@@ -279,6 +329,10 @@ def run_demo(*, db_path: str | Path | None = None, use_temp: bool = True) -> dic
                 "scd2_audit": audit,
                 "recommender": rec_eval["metrics"],
                 "weights": rec_eval["lr_training"]["weights"],
+                "gis_features": len(gis_fc["features"]),
+                "saga_race_completed": race_outcomes.count("COMPLETED"),
+                "saga_race_final_qty": int(flash_after["available_qty"]),
+                "openapi_paths": len(b_oa["paths"]),
                 "audit_log_count": ctx.db.table_counts()["audit_logs"],
             }
         finally:

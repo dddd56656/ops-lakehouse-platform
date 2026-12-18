@@ -5,12 +5,16 @@ __all__ = [
     "OpsDatabase",
     "OpsAuthService",
     "OpsPipelineService",
+    "GeoGISService",
+    "InventorySagaService",
     "RecommenderService",
 ]
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 
 from .auth import OpsAuthService
 from .db import OpsDatabase
+from .geo_gis import GeoGISService
 from .pipeline import OpsPipelineService
 from .recommender import RecommenderService
+from .saga import InventorySagaService

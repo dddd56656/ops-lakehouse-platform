@@ -31,6 +31,7 @@ import time
 from typing import Any, Callable, Sequence
 
 from .db import OpsDatabase
+from .geo_gis import GeoGISService
 
 OPEN_END_DATE = "9999-12-31"
 OPEN_END_TS = "9999-12-31T23:59:59Z"
@@ -536,13 +537,16 @@ class OpsPipelineService:
         db: OpsDatabase,
         *,
         detector_config: DetectorConfig | None = None,
+        gis: GeoGISService | None = None,
     ) -> None:
         self.db = db
         self.config = detector_config or DetectorConfig()
+        self.gis = gis or GeoGISService(db)
         self.detector = SlidingWindowAlertDetector(config=self.config)
         self._lock = threading.RLock()
         self._hydrated_tenants: set[str] = set()
         self._clean_streak: dict[tuple[str, str], int] = defaultdict(int)
+        self._last_fence_alert_ts: dict[tuple[str, str, str], float] = {}
         self._flaky_failures_remaining = 0
 
     def _hydrate_tenant_locked(self, tenant_id: str) -> None:
@@ -629,6 +633,7 @@ class OpsPipelineService:
         tenant_id: str,
         payload: dict[str, Any],
         max_attempts: int = 3,
+        trace_id: str | None = None,
         now: float,
     ) -> tuple[str | None, bool]:
         event_id = f"evt_{secrets.token_hex(8)}"
@@ -637,8 +642,8 @@ class OpsPipelineService:
             INSERT OR IGNORE INTO outbox_events
                 (event_id, aggregate_type, aggregate_id, event_type, idempotency_key,
                  source, tenant_id, payload_json, status, attempts, max_attempts,
-                 replay_count, next_retry_at, last_error, created_at, updated_at, delivered_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, 0, ?, NULL, ?, ?, NULL)
+                 replay_count, next_retry_at, last_error, trace_id, created_at, updated_at, delivered_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, 0, ?, NULL, ?, ?, ?, NULL)
             """,
             (
                 event_id,
@@ -651,6 +656,7 @@ class OpsPipelineService:
                 json.dumps(payload, ensure_ascii=False, sort_keys=True),
                 int(max_attempts),
                 now,
+                trace_id,
                 now,
                 now,
             ),
@@ -806,6 +812,7 @@ class OpsPipelineService:
         idempotency_key: str | None = None,
         source: str = "order-service",
         max_attempts: int = 3,
+        trace_id: str | None = None,
         now: float,
     ) -> dict[str, Any]:
         target = target_state.strip().upper()
@@ -873,6 +880,7 @@ class OpsPipelineService:
                 "reason": reason,
             },
             max_attempts=max_attempts,
+            trace_id=trace_id,
             now=now,
         )
         updated = conn.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
@@ -1081,10 +1089,12 @@ class OpsPipelineService:
         *,
         tenant_id: str = "tenant-a",
         escalate_orders: bool = True,
+        check_geofences: bool = True,
         actor: str = "telemetry-ingestor",
+        trace_id: str | None = None,
         max_attempts: int = 3,
     ) -> dict[str, Any]:
-        """Atomically ingest telemetry -> detect alerts -> write outbox -> SCD2 -> escalate orders."""
+        """Atomically ingest telemetry -> detect alerts & geo-fences -> outbox -> SCD2 -> escalate orders."""
         now_ts = time.time()
         ingested = 0
         duplicate_events_skipped = 0
@@ -1094,7 +1104,11 @@ class OpsPipelineService:
         outbox_created = 0
         scd2_transitions = 0
         recoveries = 0
+        geo_fence_violations = 0
         orders_escalated: list[dict[str, Any]] = []
+
+        if check_geofences:
+            self.gis.ensure_seeded(tenant_id)
 
         with self._lock, self.db.transaction() as conn:
             self._hydrate_tenant_locked(tenant_id)
@@ -1134,6 +1148,47 @@ class OpsPipelineService:
                     late_dropped += 1
                     continue
 
+                # Municipal GIS restricted geo-fence check (wired into same alert/outbox/SCD2 loop)
+                if check_geofences:
+                    hits = self.gis.check_restricted_violations(event.lat, event.lon, tenant_id=tenant_id)
+                    if hits:
+                        active_rules = sorted({*active_rules, "geo_fence_violation"})
+                        for hit in hits:
+                            cd_key = (tenant_id, event.truck_id, hit["fence_id"])
+                            last_ts = self._last_fence_alert_ts.get(cd_key)
+                            if last_ts is not None and (event.event_time - last_ts) < self.config.cooldown_seconds:
+                                self.detector.suppressed_duplicates += 1
+                                continue
+                            self._last_fence_alert_ts[cd_key] = event.event_time
+                            geo_fence_violations += 1
+                            emitted.append(
+                                AlertRecord(
+                                    alert_id=_make_alert_id(
+                                        tenant_id,
+                                        event.truck_id,
+                                        f"geo_fence_violation:{hit['fence_id']}",
+                                        event.event_time,
+                                    ),
+                                    tenant_id=tenant_id,
+                                    truck_id=event.truck_id,
+                                    rule_name="geo_fence_violation",
+                                    severity="critical",
+                                    event_time=event.event_time,
+                                    event_ts_iso=ts_iso,
+                                    detected_at_ns=time.perf_counter_ns(),
+                                    processing_latency_ms=0.05,
+                                    metric_value=1.0,
+                                    threshold=0.0,
+                                    window_size=1,
+                                    message=f"{event.truck_id} entered restricted geo-fence {hit['fence_id']} ({hit['name']})",
+                                    details_json=json.dumps(
+                                        {"fence_id": hit["fence_id"], "fence_name": hit["name"], "lat": event.lat, "lon": event.lon, "route_id": event.route_id},
+                                        ensure_ascii=False,
+                                        sort_keys=True,
+                                    ),
+                                )
+                            )
+
                 streak_key = (tenant_id, event.truck_id)
                 if active_rules:
                     self._clean_streak[streak_key] = 0
@@ -1146,8 +1201,8 @@ class OpsPipelineService:
                         INSERT OR IGNORE INTO alerts
                             (alert_id, tenant_id, truck_id, rule_name, severity,
                              event_time, event_ts_iso, detected_at_ns, processing_latency_ms,
-                             metric_value, threshold, window_size, status, message, details_json)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)
+                             metric_value, threshold, window_size, status, trace_id, message, details_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?)
                         """,
                         (
                             alert.alert_id,
@@ -1162,6 +1217,7 @@ class OpsPipelineService:
                             alert.metric_value,
                             alert.threshold,
                             alert.window_size,
+                            trace_id,
                             alert.message,
                             alert.details_json,
                         ),
@@ -1192,6 +1248,7 @@ class OpsPipelineService:
                             "message": alert.message,
                         },
                         max_attempts=max_attempts,
+                        trace_id=trace_id,
                         now=now_ts,
                     )
                     if created_evt:
@@ -1234,6 +1291,7 @@ class OpsPipelineService:
                                 idempotency_key=f"order_escalation:{ord_row['order_id']}:v{int(ord_row['version']) + 1}:{alert.alert_id}",
                                 source="alert-bridge",
                                 max_attempts=max_attempts,
+                                trace_id=trace_id,
                                 now=now_ts,
                             )
                             orders_escalated.append(
@@ -1252,6 +1310,7 @@ class OpsPipelineService:
                                 tenant_id=tenant_id,
                                 resource_type="order",
                                 resource_id=esc["order"]["order_id"],
+                                trace_id=trace_id,
                                 detail={
                                     "truck_id": alert.truck_id,
                                     "alert_id": alert.alert_id,
@@ -1298,6 +1357,7 @@ class OpsPipelineService:
                                     "corridor_deviation_m": event.corridor_deviation_m,
                                 },
                                 max_attempts=max_attempts,
+                                trace_id=trace_id,
                                 now=now_ts,
                             )
                             if rec_evt:
@@ -1309,11 +1369,13 @@ class OpsPipelineService:
                     actor=actor,
                     tenant_id=tenant_id,
                     resource_type="telemetry",
+                    trace_id=trace_id,
                     detail={
                         "received": len(events),
                         "ingested": ingested,
                         "duplicate_events_skipped": duplicate_events_skipped,
                         "alerts_triggered": len(new_alerts),
+                        "geo_fence_violations": geo_fence_violations,
                         "outbox_created": outbox_created,
                         "scd2_transitions": scd2_transitions,
                         "orders_escalated": len(orders_escalated),
@@ -1330,6 +1392,7 @@ class OpsPipelineService:
             "duplicate_events_skipped": duplicate_events_skipped,
             "late_events_dropped": late_dropped,
             "alerts_triggered": len(new_alerts),
+            "geo_fence_violations": geo_fence_violations,
             "duplicate_alerts_suppressed": duplicate_alerts_suppressed,
             "suppressed_cooldown": self.detector.suppressed_duplicates,
             "alerts_by_rule": dict(sorted(by_rule.items())),

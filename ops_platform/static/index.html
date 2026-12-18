@@ -159,6 +159,8 @@
     </div>
   </div>
   <div class="status-pills">
+    <a class="pill info" href="/metrics" target="_blank" style="text-decoration:none">/metrics</a>
+    <a class="pill info" href="/openapi.json" target="_blank" style="text-decoration:none">/openapi.json</a>
     <span id="pillDb" class="pill info">DB: --</span>
     <span id="pillAudit" class="pill">SCD2: --</span>
     <span id="pillUser" class="pill warn">未登录</span>
@@ -235,6 +237,18 @@
     </div>
 
     <div class="card mt14">
+      <h2>市政 GIS 实时车队与电子围栏态势图 <span class="badge b-info">零 CDN 内联 SVG · GeoJSON</span></h2>
+      <div class="row" style="margin-bottom:8px">
+        <span class="pill ok">depot 枢纽</span>
+        <span class="pill info">delivery_zone 配送走廊</span>
+        <span class="pill err">restricted 危化/限行禁行区</span>
+        <button class="btn sec sm" onclick="loadGisMap()">刷新态势图</button>
+      </div>
+      <svg id="gisMap" viewBox="0 0 920 300" style="width:100%;height:300px;background:#070d18;border:1px solid var(--border);border-radius:10px"></svg>
+      <div id="gisHint" class="muted mt8" style="font-family:var(--mono);font-size:11px">等待加载 /api/gis/geojson ...</div>
+    </div>
+
+    <div class="card mt14">
       <h2>实时告警列表 <span class="muted" style="font-weight:400;font-size:11px">支持人工确认（alerts:ack）</span></h2>
       <div class="table-wrap">
         <table>
@@ -284,6 +298,28 @@
         </div>
         <div id="dispatchMsg" class="muted mt8" style="font-family:var(--mono);font-size:11px"></div>
       </div>
+    </div>
+
+    <div class="card mt14">
+      <h2>库存预留 Saga 与补偿回滚（零超卖：RESERVE → PAYMENT → CONFIRM / RELEASE）</h2>
+      <div class="row">
+        <label class="field" style="max-width:170px">SKU
+          <select id="sagaSku">
+            <option value="FLASH-DEAL-SKU">FLASH-DEAL-SKU</option>
+            <option value="COLD-VAX-500">COLD-VAX-500</option>
+            <option value="CHIP-BOX-200">CHIP-BOX-200</option>
+            <option value="MED-KIT-100">MED-KIT-100</option>
+          </select>
+        </label>
+        <label class="field" style="max-width:90px">数量<input id="sagaQty" type="number" min="1" value="1" /></label>
+        <label style="display:flex;align-items:center;gap:6px;color:var(--muted);margin-top:14px">
+          <input id="sagaFailPay" type="checkbox" /> 模拟支付失败（触发 RELEASE_STOCK 补偿）
+        </label>
+        <button class="btn" style="margin-top:14px" onclick="runSaga()">执行 Saga 下单</button>
+        <button class="btn sec" style="margin-top:14px" onclick="loadSagaPanel()">刷新库存</button>
+      </div>
+      <div class="grid g4 mt12" id="invCards"></div>
+      <div id="sagaLog" class="muted mt8" style="font-family:var(--mono);font-size:11px"></div>
     </div>
 
     <div class="card mt14">
@@ -651,7 +687,94 @@ async function loadTelemetry() {
         <td class="mono">${esc(e.speed_kmh)}</td><td class="mono">${esc(e.fuel_pct)}</td>
         <td class="mono">${esc(e.corridor_deviation_m)}</td>
       </tr>`).join("") || `<tr><td colspan="7" class="muted">暂无遥测数据</td></tr>`;
+    await loadGisMap();
   } catch (e) { toast("加载告警失败: " + e.message, "err"); }
+}
+
+async function loadGisMap() {
+  const svg = document.getElementById("gisMap");
+  if (!svg) return;
+  try {
+    const fc = await api("/api/gis/geojson?trails=1");
+    const feats = fc.features || [];
+    const lons = [], lats = [];
+    for (const f of feats) {
+      const g = f.geometry || {};
+      if (g.type === "Point") { lons.push(g.coordinates[0]); lats.push(g.coordinates[1]); }
+      else if (g.type === "LineString") { for (const c of g.coordinates) { lons.push(c[0]); lats.push(c[1]); } }
+      else if (g.type === "Polygon") { for (const c of (g.coordinates[0] || [])) { lons.push(c[0]); lats.push(c[1]); } }
+    }
+    if (!lons.length) { svg.innerHTML = ""; return; }
+    const minLon = Math.min(...lons) - 0.8, maxLon = Math.max(...lons) + 0.8;
+    const minLat = Math.min(...lats) - 0.8, maxLat = Math.max(...lats) + 0.8;
+    const W = 920, H = 300, P = 24;
+    const px = lon => P + ((lon - minLon) / Math.max(1e-6, maxLon - minLon)) * (W - 2 * P);
+    const py = lat => H - P - ((lat - minLat) / Math.max(1e-6, maxLat - minLat)) * (H - 2 * P);
+
+    const grid = [];
+    for (let x = 60; x < W; x += 120) grid.push(`<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="#14223b" stroke-width="1"/>`);
+    for (let y = 60; y < H; y += 60) grid.push(`<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="#14223b" stroke-width="1"/>`);
+
+    const polys = feats.filter(f => f.geometry.type === "Polygon").map(f => {
+      const pts = f.geometry.coordinates[0].map(([lo, la]) => `${px(lo).toFixed(1)},${py(la).toFixed(1)}`).join(" ");
+      const ft = f.properties.fence_type;
+      const stroke = ft === "restricted" ? "#f43f5e" : ft === "depot" ? "#10b981" : "#22d3ee";
+      const fill = ft === "restricted" ? "rgba(244,63,94,.22)" : ft === "depot" ? "rgba(16,185,129,.16)" : "rgba(34,211,238,.12)";
+      const dash = ft === "restricted" ? 'stroke-dasharray="4 3"' : "";
+      const c0 = f.geometry.coordinates[0][0];
+      return `<polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="1.6" ${dash}><title>${esc(f.properties.fence_id)} ${esc(f.properties.name)}</title></polygon>` +
+             `<text x="${(px(c0[0]) + 4).toFixed(1)}" y="${(py(c0[1]) - 6).toFixed(1)}" fill="${stroke}" font-size="10" font-family="monospace">${esc(f.properties.fence_id)}</text>`;
+    });
+
+    const trails = feats.filter(f => f.geometry.type === "LineString").map(f => {
+      const d = f.geometry.coordinates.map(([lo, la], idx) => `${idx ? "L" : "M"}${px(lo).toFixed(1)},${py(la).toFixed(1)}`).join(" ");
+      return `<path d="${d}" fill="none" stroke="rgba(96,165,250,.55)" stroke-width="1.6"/>`;
+    });
+
+    const dots = feats.filter(f => f.geometry.type === "Point").map(f => {
+      const [lo, la] = f.geometry.coordinates;
+      const st = f.properties.health_state;
+      const col = st === "ALERTING" ? "#f43f5e" : st === "RECOVERED" ? "#f59e0b" : "#10b981";
+      return `<g><circle cx="${px(lo).toFixed(1)}" cy="${py(la).toFixed(1)}" r="6" fill="${col}" stroke="#070d18" stroke-width="2"><title>${esc(f.properties.truck_id)} ${esc(st)} fuel=${esc(f.properties.fuel_pct)}%</title></circle>` +
+             `<text x="${(px(lo) + 9).toFixed(1)}" y="${(py(la) + 4).toFixed(1)}" fill="#e5eefc" font-size="10" font-family="monospace">${esc(f.properties.truck_id)}</text></g>`;
+    });
+
+    svg.innerHTML = grid.join("") + polys.join("") + trails.join("") + dots.join("");
+    const fenceCnt = feats.filter(f => f.properties.kind === "geo_fence").length;
+    const truckCnt = feats.filter(f => f.properties.kind === "truck").length;
+    document.getElementById("gisHint").textContent = `GeoJSON FeatureCollection: ${feats.length} features (${fenceCnt} fences, ${truckCnt} active trucks) · WGS-84 [lon, lat]`;
+  } catch (e) {
+    document.getElementById("gisHint").textContent = "GIS 加载受限: " + e.message;
+  }
+}
+
+async function loadSagaPanel() {
+  try {
+    const [inv, sg] = await Promise.all([api("/api/inventory"), api("/api/saga/orders")]);
+    document.getElementById("invCards").innerHTML = (inv.items || []).map(it => `
+      <div class="kpi"><div class="label mono">${esc(it.sku)}</div><div class="value" style="font-size:18px">${it.available_qty} <span class="muted" style="font-size:11px">avail</span></div><div class="sub">${esc(it.name)} · res=${it.reserved_qty} · v${it.version}</div></div>`).join("");
+    const latest = (sg.sagas || []).slice(0, 3).map(s => `${s.saga_id}: ${s.sku}×${s.qty} → ${s.status} (${s.current_step})`).join(" | ");
+    document.getElementById("sagaLog").textContent = latest || "尚无 Saga 记录";
+  } catch {}
+}
+
+async function runSaga() {
+  try {
+    const data = await api("/api/saga/orders", {
+      method: "POST",
+      headers: { "Idempotency-Key": `ui-saga-${Date.now()}` },
+      body: {
+        sku: document.getElementById("sagaSku").value,
+        qty: Number(document.getElementById("sagaQty").value || 1),
+        simulate_payment_fail: document.getElementById("sagaFailPay").checked
+      }
+    });
+    toast(`Saga ${data.saga.status}`, data.saga.status === "COMPLETED" ? "ok" : "warn");
+  } catch (e) {
+    toast(`Saga ${e.status}: ${e.data?.saga?.status || e.message}`, "warn");
+  }
+  await loadSagaPanel();
+  await loadOrdersOutbox();
 }
 
 async function ackAlert(id) {
@@ -871,7 +994,7 @@ function activateTab(name) {
   document.querySelectorAll("section.tab").forEach(s => s.classList.toggle("active", s.id === "tab-" + name));
   if (!state.accessToken) return;
   if (name === "telemetry") loadTelemetry();
-  if (name === "orders") loadOrdersOutbox();
+  if (name === "orders") { loadOrdersOutbox(); loadSagaPanel(); }
   if (name === "scd2") loadScd2();
   if (name === "rec") { loadRecEval(); runRecommend(); loadAuditLogs(); }
 }
