@@ -1,0 +1,135 @@
+// Declarative Jenkinsfile for air-gapped GitLab + Jenkins + Harbor + K8s/Helm CI/CD.
+// Flow: Build -> Test -> Harbor Push -> Helm Rollout -> Rollback (manual or failure trigger).
+// Note: Reference blueprint; requires Jenkins credentials (`harbor-robot`, `kubeconfig-prod`).
+
+pipeline {
+    agent any
+
+    options {
+        disableConcurrentBuilds()
+        timeout(time: 30, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+
+    parameters {
+        choice(name: 'ACTION', choices: ['DEPLOY', 'ROLLBACK'], description: 'Execute forward Helm rollout or rollback')
+        string(name: 'TARGET_NAMESPACE', defaultValue: 'platform-sso', description: 'Kubernetes target namespace')
+        string(name: 'RELEASE_NAME', defaultValue: 'ops-platform', description: 'Helm release name')
+        string(name: 'ROLLBACK_REVISION', defaultValue: '0', description: 'Helm revision (0 = previous revision)')
+    }
+
+    environment {
+        HARBOR_REGISTRY = 'harbor.internal.example'
+        HARBOR_PROJECT  = 'platform'
+        IMAGE_NAME      = 'ops-lakehouse-platform'
+        CHART_PATH      = 'infra/helm/ops-platform-chart'
+        IMAGE_TAG       = "${env.GIT_COMMIT ? env.GIT_COMMIT.take(8) : 'dev'}-${env.BUILD_NUMBER}"
+        FULL_IMAGE      = "${HARBOR_REGISTRY}/${HARBOR_PROJECT}/${IMAGE_NAME}:${IMAGE_TAG}"
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                echo "Action=${params.ACTION} Image=${env.FULL_IMAGE}"
+            }
+        }
+
+        stage('Build') {
+            when { expression { params.ACTION == 'DEPLOY' } }
+            steps {
+                sh '''
+                    set -euo pipefail
+                    python3 --version
+                    python3 -m compileall -q ops_platform tests infra/lakehouse
+                    if [ -f Dockerfile ]; then
+                        docker build --pull=false -t "${FULL_IMAGE}" .
+                    else
+                        echo "[info] Reference blueprint mode: add Dockerfile for container build."
+                    fi
+                '''
+            }
+        }
+
+        stage('Test') {
+            when { expression { params.ACTION == 'DEPLOY' } }
+            steps {
+                sh '''
+                    set -euo pipefail
+                    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p "test_*.py" -v
+                    PYTHONDONTWRITEBYTECODE=1 python3 -m ops_platform.cli demo
+                    if command -v helm >/dev/null 2>&1; then
+                        helm lint "${CHART_PATH}"
+                        helm template "${RELEASE_NAME}" "${CHART_PATH}" --namespace "${TARGET_NAMESPACE}" >/tmp/rendered.yaml
+                    else
+                        echo "[warn] helm binary not found on agent; install helm v3 for lint/render."
+                    fi
+                '''
+            }
+        }
+
+        stage('Harbor Push') {
+            when { expression { params.ACTION == 'DEPLOY' } }
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'harbor-robot', usernameVariable: 'HARBOR_USER', passwordVariable: 'HARBOR_PASS')]) {
+                    sh '''
+                        set -euo pipefail
+                        if [ -f Dockerfile ]; then
+                            echo "${HARBOR_PASS}" | docker login "${HARBOR_REGISTRY}" -u "${HARBOR_USER}" --password-stdin
+                            docker push "${FULL_IMAGE}"
+                            docker logout "${HARBOR_REGISTRY}"
+                        else
+                            echo "[info] Skipping docker push in blueprint-only mode."
+                        fi
+                    '''
+                }
+            }
+        }
+
+        stage('Helm Rollout') {
+            when { expression { params.ACTION == 'DEPLOY' } }
+            steps {
+                withCredentials([file(credentialsId: 'kubeconfig-prod', variable: 'KUBECONFIG')]) {
+                    sh '''
+                        set -euo pipefail
+                        helm upgrade --install "${RELEASE_NAME}" "${CHART_PATH}" \
+                            --namespace "${TARGET_NAMESPACE}" \
+                            --create-namespace \
+                            --set image.repository="${HARBOR_REGISTRY}/${HARBOR_PROJECT}/${IMAGE_NAME}" \
+                            --set image.tag="${IMAGE_TAG}" \
+                            --atomic \
+                            --wait \
+                            --timeout 5m
+                        kubectl -n "${TARGET_NAMESPACE}" rollout status "deployment/${RELEASE_NAME}-ops-platform-chart" --timeout=180s || \
+                        kubectl -n "${TARGET_NAMESPACE}" rollout status "deployment/${RELEASE_NAME}" --timeout=180s
+                    '''
+                }
+            }
+        }
+
+        stage('Rollback') {
+            when { expression { params.ACTION == 'ROLLBACK' } }
+            steps {
+                withCredentials([file(credentialsId: 'kubeconfig-prod', variable: 'KUBECONFIG')]) {
+                    sh '''
+                        set -euo pipefail
+                        helm history "${RELEASE_NAME}" --namespace "${TARGET_NAMESPACE}"
+                        helm rollback "${RELEASE_NAME}" "${ROLLBACK_REVISION}" \
+                            --namespace "${TARGET_NAMESPACE}" \
+                            --wait \
+                            --timeout 5m
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            echo "Pipeline FAILED for ${RELEASE_NAME} (${env.IMAGE_TAG}). Check Helm revision and cluster events."
+        }
+        always {
+            sh 'docker image prune -f >/dev/null 2>&1 || true'
+        }
+    }
+}

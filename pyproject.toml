@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ops-lakehouse-platform"
+version = "1.0.0"
+description = "Unified real-time observability, SCD2 lakehouse, transactional outbox, SSO/RBAC, and L2 LR recommender control plane."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "苏炜炜 (Su Weiwei)", email = "sww1248002362@163.com" }]
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+dev = [
+    "PyYAML>=6.0",
+    "pytest>=8.0",
+]
+
+[project.scripts]
+ops-platform = "ops_platform.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["ops_platform*"]
+
+[tool.setuptools.package-data]
+ops_platform = ["static/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

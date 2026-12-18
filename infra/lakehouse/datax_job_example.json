@@ -1,0 +1,66 @@
+{
+  "job": {
+    "setting": {
+      "speed": {
+        "channel": 2,
+        "byte": 10485760
+      },
+      "errorLimit": {
+        "record": 0,
+        "percentage": 0.0
+      }
+    },
+    "content": [
+      {
+        "reader": {
+          "name": "mysqlreader",
+          "parameter": {
+            "username": "${MYSQL_USER}",
+            "password": "${MYSQL_PASSWORD}",
+            "column": [
+              "shipment_id",
+              "truck_id",
+              "status",
+              "hub_city",
+              "cargo_weight_kg",
+              "route_id",
+              "updated_at"
+            ],
+            "splitPk": "shipment_id",
+            "connection": [
+              {
+                "table": ["ods_shipments"],
+                "jdbcUrl": ["jdbc:mysql://${MYSQL_HOST}:3306/logistics_oltp?useSSL=false&characterEncoding=utf8"]
+              }
+            ],
+            "where": "DATE(updated_at) = '${BATCH_DATE}'"
+          }
+        },
+        "writer": {
+          "name": "clickhousewriter",
+          "parameter": {
+            "username": "${CLICKHOUSE_USER}",
+            "password": "${CLICKHOUSE_PASSWORD}",
+            "column": [
+              "shipment_id",
+              "truck_id",
+              "status",
+              "hub_city",
+              "cargo_weight_kg",
+              "route_id",
+              "updated_at"
+            ],
+            "connection": [
+              {
+                "jdbcUrl": "jdbc:clickhouse://${CLICKHOUSE_HOST}:8123/lakehouse",
+                "table": ["dwd_shipments_snapshot"]
+              }
+            ],
+            "batchSize": 1024,
+            "writeMode": "insert"
+          }
+        }
+      }
+    ]
+  }
+}

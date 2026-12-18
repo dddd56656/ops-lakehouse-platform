@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-validate:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install runtime and YAML validation dependencies
+        run: python -m pip install --upgrade pip numpy pyyaml
+
+      - name: Bytecode compile check
+        run: python -m compileall -q ops_platform tests infra/lakehouse
+
+      - name: Run unit, closed-loop, HTTP gateway, and infra validation tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Run end-to-end closed-loop demo
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -m ops_platform.cli demo
+
+  helm-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint and render Helm chart
+        run: |
+          helm lint infra/helm/ops-platform-chart
+          helm template ops-platform infra/helm/ops-platform-chart --namespace platform-sso >/dev/null

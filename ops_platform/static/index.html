@@ -1,0 +1,885 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ops Lakehouse Platform · 一体化控制面</title>
+<style>
+  :root {
+    --bg: #070d19;
+    --panel: #0f172a;
+    --panel-2: #162036;
+    --border: #24324d;
+    --text: #e5eefc;
+    --muted: #8ea3c2;
+    --cyan: #22d3ee;
+    --blue: #3b82f6;
+    --emerald: #10b981;
+    --amber: #f59e0b;
+    --rose: #f43f5e;
+    --violet: #a78bfa;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: radial-gradient(circle at 12% -8%, #122645 0%, var(--bg) 42%);
+    color: var(--text); font-family: var(--sans); font-size: 13px; line-height: 1.5;
+    min-height: 100vh;
+  }
+  header {
+    position: sticky; top: 0; z-index: 20;
+    backdrop-filter: blur(10px);
+    background: rgba(7, 13, 25, 0.88);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 22px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .logo {
+    width: 30px; height: 30px; border-radius: 8px;
+    background: linear-gradient(135deg, var(--cyan), var(--blue));
+    display: grid; place-items: center; font-weight: 800; color: #051120; font-size: 14px;
+  }
+  .brand h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.2px; }
+  .brand small { color: var(--muted); font-size: 11px; display: block; }
+  .status-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--panel); color: var(--muted);
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .pill.ok { color: var(--emerald); border-color: rgba(16,185,129,.4); background: rgba(16,185,129,.1); }
+  .pill.warn { color: var(--amber); border-color: rgba(245,158,11,.4); background: rgba(245,158,11,.1); }
+  .pill.err { color: var(--rose); border-color: rgba(244,63,94,.4); background: rgba(244,63,94,.1); }
+  .pill.info { color: var(--cyan); border-color: rgba(34,211,238,.35); background: rgba(34,211,238,.08); }
+  nav.tabs {
+    display: flex; gap: 6px; padding: 10px 22px 0; border-bottom: 1px solid var(--border);
+    overflow-x: auto; background: rgba(15,23,42,.55);
+  }
+  nav.tabs button {
+    border: 1px solid transparent; border-bottom: none; background: transparent;
+    color: var(--muted); padding: 9px 14px; border-radius: 8px 8px 0 0;
+    cursor: pointer; font-weight: 600; font-size: 12.5px; white-space: nowrap;
+    transition: all .15s ease;
+  }
+  nav.tabs button:hover { color: var(--text); background: rgba(36,50,77,.35); }
+  nav.tabs button.active {
+    color: var(--cyan); background: var(--panel); border-color: var(--border);
+    box-shadow: inset 0 2px 0 var(--cyan);
+  }
+  main { max-width: 1360px; margin: 0 auto; padding: 18px 22px 48px; }
+  section.tab { display: none; }
+  section.tab.active { display: block; animation: fade .18s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+  .grid { display: grid; gap: 14px; }
+  .g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .g5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  @media (max-width: 980px) { .g2, .g3, .g4, .g5 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 15px 16px; box-shadow: 0 8px 28px rgba(0,0,0,.22);
+  }
+  .card h2 {
+    margin: 0 0 10px; font-size: 13.5px; font-weight: 700;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .card h3 { margin: 0 0 8px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  .kpi { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .kpi .label { color: var(--muted); font-size: 11px; }
+  .kpi .value { font-size: 22px; font-weight: 800; font-family: var(--mono); margin-top: 2px; }
+  .kpi .sub { color: var(--muted); font-size: 10.5px; margin-top: 2px; font-family: var(--mono); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  label.field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); min-width: 110px; flex: 1; }
+  input, select, textarea {
+    background: #09101f; color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 7px 10px; font-size: 12px; font-family: inherit; outline: none;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--cyan); }
+  button.btn {
+    background: linear-gradient(135deg, #0ea5e9, #2563eb); color: #fff;
+    border: none; border-radius: 7px; padding: 7px 12px; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: opacity .15s ease;
+  }
+  button.btn:hover { opacity: .9; }
+  button.btn.sec { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); }
+  button.btn.ok { background: rgba(16,185,129,.18); border: 1px solid rgba(16,185,129,.45); color: #6ee7b7; }
+  button.btn.warn { background: rgba(245,158,11,.18); border: 1px solid rgba(245,158,11,.45); color: #fcd34d; }
+  button.btn.err { background: rgba(244,63,94,.18); border: 1px solid rgba(244,63,94,.45); color: #fda4af; }
+  button.btn.sm { padding: 4px 8px; font-size: 11px; }
+  .chip {
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+    padding: 5px 9px; border-radius: 7px; font-size: 11px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .chip:hover { border-color: var(--cyan); color: var(--cyan); }
+  .table-wrap { overflow-x: auto; max-height: 360px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  th, td { padding: 7px 9px; border-bottom: 1px solid rgba(36,50,77,.65); text-align: left; vertical-align: top; }
+  th { position: sticky; top: 0; background: #131e35; color: var(--muted); font-weight: 600; white-space: nowrap; }
+  td.mono, th.mono { font-family: var(--mono); }
+  pre.code {
+    margin: 0; padding: 10px 12px; background: #070d18; border: 1px solid var(--border);
+    border-radius: 8px; font-family: var(--mono); font-size: 11px; overflow: auto; max-height: 250px;
+    color: #c7d9f8; white-space: pre-wrap; word-break: break-all;
+  }
+  .badge {
+    display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+    font-family: var(--mono); border: 1px solid transparent; white-space: nowrap;
+  }
+  .b-ok { background: rgba(16,185,129,.15); color: #6ee7b7; border-color: rgba(16,185,129,.4); }
+  .b-warn { background: rgba(245,158,11,.15); color: #fcd34d; border-color: rgba(245,158,11,.4); }
+  .b-err { background: rgba(244,63,94,.16); color: #fda4af; border-color: rgba(244,63,94,.45); }
+  .b-info { background: rgba(34,211,238,.12); color: #67e8f9; border-color: rgba(34,211,238,.35); }
+  .b-muted { background: rgba(142,163,194,.12); color: var(--muted); border-color: var(--border); }
+  .bar-row { display: grid; grid-template-columns: 110px 1fr 56px; gap: 8px; align-items: center; margin: 6px 0; font-size: 11.5px; }
+  .bar-track { height: 10px; background: #09101f; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+  .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--cyan), var(--blue)); }
+  .perm-grid { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  #toast {
+    position: fixed; right: 20px; bottom: 20px; z-index: 99;
+    padding: 10px 14px; border-radius: 9px; font-size: 12px; font-weight: 600;
+    background: var(--panel-2); border: 1px solid var(--cyan); color: var(--text);
+    box-shadow: 0 12px 30px rgba(0,0,0,.45); display: none; max-width: 440px;
+  }
+  .muted { color: var(--muted); }
+  .mt8 { margin-top: 8px; } .mt12 { margin-top: 12px; } .mt14 { margin-top: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">OL</div>
+    <div>
+      <h1>ops-lakehouse-platform · 实时可观测、湖仓与企业控制面</h1>
+      <small>单库 SQLite WAL 闭环：SSO/RBAC · 滑动窗口告警 · 事务外盒/DLQ · 双 SCD2 拉链表 · TF-IDF + L2 LR 推荐</small>
+    </div>
+  </div>
+  <div class="status-pills">
+    <span id="pillDb" class="pill info">DB: --</span>
+    <span id="pillAudit" class="pill">SCD2: --</span>
+    <span id="pillUser" class="pill warn">未登录</span>
+  </div>
+</header>
+
+<nav class="tabs" id="tabNav">
+  <button data-tab="auth" class="active">1. 认证与角色切换</button>
+  <button data-tab="telemetry">2. 遥测与实时告警</button>
+  <button data-tab="orders">3. 订单、外盒与 DLQ 重放</button>
+  <button data-tab="scd2">4. SCD2 时点回溯与审计</button>
+  <button data-tab="rec">5. 推荐评估与 RBAC 审计日志</button>
+</nav>
+
+<main>
+  <!-- TAB 1: AUTH & RBAC -->
+  <section id="tab-auth" class="tab active">
+    <div class="grid g2">
+      <div class="card">
+        <h2>登录与沙箱角色切换 <span class="badge b-info">HS256 JWT + PBKDF2</span></h2>
+        <div class="row">
+          <label class="field">用户名<input id="loginUser" value="operator" /></label>
+          <label class="field">密码<input id="loginPass" type="password" value="OperatorDemo#2026!" /></label>
+        </div>
+        <div class="row mt12">
+          <button class="btn" onclick="doLogin()">登录获取 JWT</button>
+          <button class="btn sec" onclick="doRefresh()">轮换 Refresh Token</button>
+          <button class="btn err" onclick="doLogout()">登出并吊销 JTI</button>
+        </div>
+        <h3 class="mt14">本地沙箱快捷账号（7 种角色 / 2 租户，生产请 --no-seed-demo）</h3>
+        <div class="row" id="roleChips"></div>
+      </div>
+
+      <div class="card">
+        <h2>当前会话 Claims 与 RBAC 权限 <span id="meBadge" class="badge b-muted">guest</span></h2>
+        <div class="perm-grid" id="permBadges"></div>
+        <h3 class="mt12">Access JWT Decoded Payload</h3>
+        <pre class="code" id="jwtView">尚未登录。</pre>
+      </div>
+    </div>
+
+    <div class="card mt14">
+      <h2>知远多端离线契约校验 <span class="badge b-info">GET /api/nasa/apod</span></h2>
+      <div class="row">
+        <label class="field" style="max-width:140px">条数 count<input id="apodCount" type="number" min="1" max="5" value="2" /></label>
+        <button class="btn sec" onclick="loadApod()">验证 APOD 契约</button>
+      </div>
+      <pre class="code mt8" id="apodView">点击按钮校验 Bearer JWT 保护下的 zhiyuan-apod-v1 响应。</pre>
+    </div>
+  </section>
+
+  <!-- TAB 2: TELEMETRY & ALERTS -->
+  <section id="tab-telemetry" class="tab">
+    <div class="card">
+      <h2>实时遥测闭环注入引擎 <span class="badge b-info">滑动窗口 + 冷却去重 + 自动桥接 Outbox/SCD2/订单</span></h2>
+      <div class="row">
+        <label class="field" style="max-width:120px">卡车数<input id="simTrucks" type="number" min="1" max="20" value="6" /></label>
+        <label class="field" style="max-width:120px">时间步<input id="simSteps" type="number" min="5" max="120" value="60" /></label>
+        <label class="field" style="max-width:120px">随机种子<input id="simSeed" type="number" value="42" /></label>
+        <label style="display:flex;align-items:center;gap:6px;color:var(--muted);margin-top:14px">
+          <input id="simEscalate" type="checkbox" checked /> Critical 告警自动升级关联订单 → DELAYED
+        </label>
+        <button class="btn" style="margin-top:14px" onclick="runSimulate()">注入遥测并触发闭环</button>
+        <button class="btn sec" style="margin-top:14px" onclick="loadTelemetry()">刷新</button>
+      </div>
+      <div id="simResult" class="muted mt8" style="font-family:var(--mono);font-size:11px"></div>
+    </div>
+
+    <div class="grid g4 mt14" id="telKpis"></div>
+
+    <div class="grid g2 mt14">
+      <div class="card"><h2>规则分布（Alerts by Rule）</h2><div id="ruleChart"></div></div>
+      <div class="card"><h2>严重等级分布（Severity）</h2><div id="sevChart"></div></div>
+    </div>
+
+    <div class="card mt14">
+      <h2>实时告警列表 <span class="muted" style="font-weight:400;font-size:11px">支持人工确认（alerts:ack）</span></h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Alert ID</th><th>车辆</th><th>规则</th><th>等级</th><th>事件时间(UTC)</th><th>指标 / 阈值</th><th>状态</th><th>消息</th><th>操作</th></tr></thead>
+          <tbody id="alertsBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mt14">
+      <h2>最近遥测上报（Top 20）</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Event ID</th><th>车辆</th><th>时间</th><th>路线</th><th>车速 km/h</th><th>油量 %</th><th>偏航 m</th></tr></thead>
+          <tbody id="telEventsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: ORDERS, OUTBOX & DLQ -->
+  <section id="tab-orders" class="tab">
+    <div class="grid g2">
+      <div class="card">
+        <h2>创建幂等订单（可绑定车辆接收告警升级）</h2>
+        <div class="row">
+          <label class="field">客户名称<input id="ordCust" value="华东冷链医药" /></label>
+          <label class="field">货品编码<input id="ordItem" value="COLD-VAX-500" /></label>
+          <label class="field" style="max-width:90px">数量<input id="ordQty" type="number" min="1" value="5" /></label>
+          <label class="field" style="max-width:120px">金额(分)<input id="ordAmt" type="number" min="0" value="188000" /></label>
+        </div>
+        <div class="row mt8">
+          <label class="field">关联车辆<input id="ordTruck" value="TRUCK-002" placeholder="可选 TRUCK-002" /></label>
+          <label class="field">Idempotency-Key<input id="ordKey" placeholder="留空自动生成" /></label>
+          <button class="btn" style="margin-top:14px" onclick="createOrder()">创建订单</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>事务外盒调度器（Outbox Dispatcher & DLQ）</h2>
+        <div class="grid g5" id="outboxKpis"></div>
+        <div class="row mt12">
+          <button class="btn ok" onclick="dispatchOutbox(false, 0)">正常投递待发事件</button>
+          <button class="btn warn" onclick="dispatchOutbox(true, 50)">模拟下游抖动失败</button>
+          <button class="btn err" onclick="replayDlq(null)">一键重放全部 DLQ</button>
+          <button class="btn sec" onclick="loadOrdersOutbox()">刷新</button>
+        </div>
+        <div id="dispatchMsg" class="muted mt8" style="font-family:var(--mono);font-size:11px"></div>
+      </div>
+    </div>
+
+    <div class="card mt14">
+      <h2>订单状态机与乐观锁（PENDING → PROCESSING → DELAYED/COMPLETED/CANCELLED）</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Order ID</th><th>租户</th><th>车辆</th><th>客户 / 货品</th><th>状态</th><th>Version</th><th>操作</th></tr></thead>
+          <tbody id="ordersBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mt14">
+      <h2>事务外盒账本（Outbox Events）</h2>
+      <div class="row mb8" style="margin-bottom:8px">
+        <select id="outboxFilter" onchange="loadOrdersOutbox()">
+          <option value="">全部状态</option>
+          <option value="PENDING">PENDING</option>
+          <option value="DELIVERED">DELIVERED</option>
+          <option value="DEAD_LETTER">DEAD_LETTER</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Event ID</th><th>类型</th><th>聚合</th><th>状态</th><th>尝试/重放</th><th>幂等键</th><th>最近错误</th><th>操作</th></tr></thead>
+          <tbody id="outboxBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: SCD2 TIME-TRAVEL & AUDIT -->
+  <section id="tab-scd2" class="tab">
+    <div class="grid g2">
+      <div class="card">
+        <h2>dim_truck_scd2 完整性审计</h2>
+        <div id="auditTruck"></div>
+      </div>
+      <div class="card">
+        <h2>dim_shipment_scd2 完整性审计 <button class="btn sec sm" onclick="seedShipments()">载入 5 天运单快照</button></h2>
+        <div id="auditShip"></div>
+      </div>
+    </div>
+
+    <div class="card mt14">
+      <h2>SCD2 时点回溯（Time-Travel <code>valid_from &lt;= ts &lt; valid_to</code>）</h2>
+      <div class="row">
+        <label class="field" style="max-width:260px">查询时点 ts<input id="asOfTs" value="2026-12-01T00:20:00Z" /></label>
+        <label class="field" style="max-width:140px">维度表
+          <select id="asOfTable">
+            <option value="both">both</option>
+            <option value="truck">dim_truck_scd2</option>
+            <option value="shipment">dim_shipment_scd2</option>
+          </select>
+        </label>
+        <button class="btn" style="margin-top:14px" onclick="runAsOf()">执行回溯</button>
+        <button class="btn sec sm" style="margin-top:14px" onclick="setAsOf('2026-12-01T00:05:00Z','truck')">00:05Z 初始</button>
+        <button class="btn sec sm" style="margin-top:14px" onclick="setAsOf('2026-12-01T00:20:00Z','truck')">00:20Z 告警中</button>
+        <button class="btn sec sm" style="margin-top:14px" onclick="setAsOf('2026-12-01T00:55:00Z','truck')">00:55Z 已恢复</button>
+        <button class="btn sec sm" style="margin-top:14px" onclick="setAsOf('2026-12-02','shipment')">运单 Day2</button>
+        <button class="btn sec sm" style="margin-top:14px" onclick="setAsOf('2026-12-04','shipment')">运单 Day4(删链)</button>
+      </div>
+      <div class="grid g2 mt12">
+        <div>
+          <h3>车辆快照 (dim_truck_scd2)</h3>
+          <div class="table-wrap"><table><thead><tr><th>车辆</th><th>健康态</th><th>等级</th><th>规则</th><th>valid_from</th><th>valid_to</th></tr></thead><tbody id="asOfTruckBody"></tbody></table></div>
+        </div>
+        <div>
+          <h3>运单快照 (dim_shipment_scd2)</h3>
+          <div class="table-wrap"><table><thead><tr><th>运单</th><th>车辆</th><th>状态</th><th>枢纽</th><th>valid_from</th><th>valid_to</th></tr></thead><tbody id="asOfShipBody"></tbody></table></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mt14">
+      <h2>车辆健康拉链全历史（HEALTHY → ALERTING → RECOVERED）</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>SK</th><th>车辆</th><th>路线</th><th>健康态</th><th>等级</th><th>活跃规则</th><th>原因</th><th>valid_from</th><th>valid_to</th><th>当前</th></tr></thead>
+          <tbody id="truckHistBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5: RECOMMENDER EVAL & AUDIT LOG -->
+  <section id="tab-rec" class="tab">
+    <div class="grid g2">
+      <div class="card">
+        <h2>多路召回 vs L2 LR 排序评估（零目标泄漏） <button class="btn sec sm" onclick="loadRecEval()">刷新评估</button></h2>
+        <div id="recMeta" class="muted" style="font-size:11px;margin-bottom:8px"></div>
+        <div id="recCompareChart"></div>
+      </div>
+      <div class="card">
+        <h2>NumPy L2 LR 特征权重（popularity≈0 证明无泄漏）</h2>
+        <div id="recWeightsChart"></div>
+      </div>
+    </div>
+
+    <div class="card mt14">
+      <h2>在线个性化推荐接口（GET /api/recommend）</h2>
+      <div class="row">
+        <label class="field" style="max-width:150px">测试用户 ID<input id="recUserId" value="" placeholder="如 USR-003（留空用技能）" /></label>
+        <label class="field">自定义技能 (逗号分隔)<input id="recSkills" value="kafka,flink,spark,scd2,clickhouse" /></label>
+        <label class="field" style="max-width:110px">城市<input id="recCity" value="上海" /></label>
+        <label class="field" style="max-width:90px">Top-K<input id="recK" type="number" min="1" max="15" value="5" /></label>
+        <button class="btn" style="margin-top:14px" onclick="runRecommend()">获取推荐</button>
+      </div>
+      <div class="table-wrap mt12">
+        <table>
+          <thead><tr><th>Item ID</th><th>岗位标题</th><th>领域</th><th>城市</th><th>LR 得分</th><th>TF-IDF 余弦</th><th>召回通道</th><th>标签</th></tr></thead>
+          <tbody id="recBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mt14">
+      <h2>RBAC 与安全审计日志（Commit-Safe audit_logs）</h2>
+      <div class="row" style="margin-bottom:8px">
+        <select id="auditFilter" onchange="loadAuditLogs()">
+          <option value="">全部事件</option>
+          <option value="auth.login_succeeded">auth.login_succeeded</option>
+          <option value="auth.login_failed">auth.login_failed</option>
+          <option value="auth.refresh_replay_detected">auth.refresh_replay_detected</option>
+          <option value="rbac.forbidden">rbac.forbidden</option>
+          <option value="order.escalated_by_alert">order.escalated_by_alert</option>
+          <option value="outbox.dlq_replayed">outbox.dlq_replayed</option>
+          <option value="outbox.dead_lettered">outbox.dead_lettered</option>
+        </select>
+        <button class="btn sec sm" onclick="loadAuditLogs()">刷新日志</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID</th><th>时间</th><th>事件类型</th><th>Actor</th><th>租户</th><th>资源</th><th>结果</th><th>详情</th></tr></thead>
+          <tbody id="auditBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const SANDBOX_ACCOUNTS = [
+  ["platform_admin", "AdminDemo#2026!", "platform_admin · ALL"],
+  ["tenant_admin", "TenantAdmin#2026!", "tenant_admin · A"],
+  ["operator", "OperatorDemo#2026!", "dept_operator · A"],
+  ["analyst", "AnalystDemo#2026!", "analyst · A"],
+  ["sync_worker", "SyncWorker#2026!", "sync_worker · A"],
+  ["viewer", "ViewerDemo#2026!", "viewer · A"],
+  ["external", "ExternalDemo#2026!", "external_client · A"],
+  ["tenant_b_operator", "TenantBOps#2026!", "dept_operator · B"],
+  ["tenant_b_viewer", "TenantBDemo#2026!", "viewer · B"]
+];
+
+let state = {
+  accessToken: localStorage.getItem("olp_access") || "",
+  refreshToken: localStorage.getItem("olp_refresh") || "",
+  me: null
+};
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtTs = ep => ep ? new Date(Number(ep) * 1000).toISOString().replace("T", " ").slice(0, 19) : "--";
+
+function toast(msg, kind="info") {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.borderColor = kind === "err" ? "var(--rose)" : kind === "ok" ? "var(--emerald)" : "var(--cyan)";
+  el.style.display = "block";
+  clearTimeout(window._t);
+  window._t = setTimeout(() => el.style.display = "none", 3600);
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ "Accept": "application/json" }, opts.headers || {});
+  if (state.accessToken && !opts.noAuth) headers["Authorization"] = "Bearer " + state.accessToken;
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  const resp = await fetch(path, {
+    method: opts.method || "GET",
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const err = new Error(data.message || `HTTP ${resp.status}`);
+    err.status = resp.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function decodeJwtPayload(tok) {
+  try {
+    const seg = tok.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(decodeURIComponent(escape(atob(seg + "===".slice((seg.length + 3) % 4)))));
+  } catch { return null; }
+}
+
+function stateBadge(val) {
+  const v = String(val || "").toUpperCase();
+  if (["HEALTHY","RECOVERED","DELIVERED","COMPLETED","PASS","OK","ACK"].includes(v)) return `<span class="badge b-ok">${esc(val)}</span>`;
+  if (["WARNING","PENDING","PROCESSING","DELAYED","DENIED"].includes(v)) return `<span class="badge b-warn">${esc(val)}</span>`;
+  if (["CRITICAL","ALERTING","DEAD_LETTER","FAILED","CANCELLED","ERROR","BLOCKED"].includes(v)) return `<span class="badge b-err">${esc(val)}</span>`;
+  return `<span class="badge b-muted">${esc(val)}</span>`;
+}
+
+function renderBars(containerId, entries, maxVal, colorFn) {
+  const el = document.getElementById(containerId);
+  if (!entries.length) { el.innerHTML = `<div class="muted">暂无数据</div>`; return; }
+  el.innerHTML = entries.map(([label, val, text]) => {
+    const pct = Math.max(0, Math.min(100, (Math.abs(val) / (maxVal || 1)) * 100));
+    const bg = colorFn ? colorFn(label, val) : "linear-gradient(90deg, var(--cyan), var(--blue))";
+    return `<div class="bar-row"><span class="mono">${esc(label)}</span><div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${bg}"></div></div><span class="mono" style="text-align:right">${esc(text ?? val)}</span></div>`;
+  }).join("");
+}
+
+function initChips() {
+  const wrap = document.getElementById("roleChips");
+  wrap.innerHTML = SANDBOX_ACCOUNTS.map(([u, p, desc]) =>
+    `<button class="chip" onclick="quickFill('${u}','${p}')"><strong>${esc(u)}</strong><span class="muted">${esc(desc)}</span></button>`
+  ).join("");
+}
+function quickFill(u, p) {
+  document.getElementById("loginUser").value = u;
+  document.getElementById("loginPass").value = p;
+  doLogin();
+}
+
+async function loadHealth() {
+  try {
+    const h = await api("/health", { noAuth: true });
+    document.getElementById("pillDb").textContent = `DB: ${h.db_journal_mode.toUpperCase()} · ${h.table_counts.alerts} alerts`;
+  } catch {}
+}
+
+async function doLogin() {
+  try {
+    const data = await api("/auth/login", {
+      method: "POST", noAuth: true,
+      body: { username: document.getElementById("loginUser").value, password: document.getElementById("loginPass").value }
+    });
+    state.accessToken = data.access_token;
+    state.refreshToken = data.refresh_token;
+    localStorage.setItem("olp_access", state.accessToken);
+    localStorage.setItem("olp_refresh", state.refreshToken);
+    toast(`已登录: ${data.user.username} (${data.user.roles.join(",")})`, "ok");
+    await refreshMe();
+    await loadHealth();
+  } catch (e) { toast("登录失败: " + e.message, "err"); }
+}
+
+async function doRefresh() {
+  if (!state.refreshToken) return toast("无 Refresh Token", "err");
+  try {
+    const data = await api("/auth/refresh", { method: "POST", noAuth: true, body: { refresh_token: state.refreshToken } });
+    state.accessToken = data.access_token;
+    state.refreshToken = data.refresh_token;
+    localStorage.setItem("olp_access", state.accessToken);
+    localStorage.setItem("olp_refresh", state.refreshToken);
+    toast("Refresh Token 轮换成功", "ok");
+    await refreshMe();
+  } catch (e) { toast("轮换失败: " + e.message, "err"); }
+}
+
+async function doLogout() {
+  try {
+    await api("/auth/logout", { method: "POST", body: { refresh_token: state.refreshToken || undefined } });
+  } catch {}
+  state.accessToken = ""; state.refreshToken = ""; state.me = null;
+  localStorage.removeItem("olp_access"); localStorage.removeItem("olp_refresh");
+  document.getElementById("pillUser").textContent = "未登录";
+  document.getElementById("pillUser").className = "pill warn";
+  document.getElementById("meBadge").textContent = "guest";
+  document.getElementById("permBadges").innerHTML = "";
+  document.getElementById("jwtView").textContent = "已登出并吊销令牌。";
+  toast("已登出并吊销当前会话", "ok");
+}
+
+async function refreshMe() {
+  if (!state.accessToken) return;
+  try {
+    const me = await api("/auth/me");
+    state.me = me;
+    const pu = document.getElementById("pillUser");
+    pu.textContent = `${me.username} (${me.tenant_id} · ${me.roles.join(",")})`;
+    pu.className = "pill ok";
+    document.getElementById("meBadge").textContent = me.roles.join(", ");
+    document.getElementById("meBadge").className = "badge b-ok";
+    document.getElementById("permBadges").innerHTML = me.permissions.map(p => `<span class="badge b-info">${esc(p)}</span>`).join("");
+    document.getElementById("jwtView").textContent = JSON.stringify(decodeJwtPayload(state.accessToken), null, 2);
+  } catch (e) {
+    document.getElementById("jwtView").textContent = "会话已失效: " + e.message;
+  }
+}
+
+async function loadApod() {
+  const c = document.getElementById("apodCount").value || 2;
+  try {
+    const data = await api(`/api/nasa/apod?count=${encodeURIComponent(c)}`);
+    document.getElementById("apodView").textContent = JSON.stringify(data, null, 2);
+    toast("知远 APOD 契约校验成功", "ok");
+  } catch (e) {
+    document.getElementById("apodView").textContent = `${e.status || ""} ${e.message}`;
+    toast(e.message, "err");
+  }
+}
+
+async function runSimulate() {
+  try {
+    const data = await api("/api/telemetry/simulate", {
+      method: "POST",
+      body: {
+        num_trucks: Number(document.getElementById("simTrucks").value || 6),
+        steps: Number(document.getElementById("simSteps").value || 60),
+        seed: Number(document.getElementById("simSeed").value || 42),
+        escalate_orders: document.getElementById("simEscalate").checked
+      }
+    });
+    document.getElementById("simResult").textContent =
+      `ingested=${data.ingested}, dup_skipped=${data.duplicate_events_skipped}, alerts=${data.alerts_triggered}, outbox_created=${data.outbox_created}, scd2_transitions=${data.scd2_transitions}, recoveries=${data.truck_recoveries}, orders_escalated=${data.orders_escalated.length}`;
+    toast(`闭环完成：新增 ${data.alerts_triggered} 条告警，${data.outbox_created} 条外盒事件`, "ok");
+    await loadTelemetry();
+    await loadHealth();
+  } catch (e) { toast("注入失败: " + e.message, "err"); }
+}
+
+async function loadTelemetry() {
+  try {
+    const [al, ev] = await Promise.all([api("/api/alerts?limit=100"), api("/api/telemetry/events?limit=20")]);
+    const s = al.summary;
+    const lat = s.latency_ms || {};
+    document.getElementById("telKpis").innerHTML = [
+      ["处理事件数", s.total_events, `迟到丢弃: ${s.late_events_dropped}`],
+      ["触发告警数", s.total_alerts, `冷却去重: ${s.suppressed_cooldown}`],
+      ["检测延迟 P50 / P95", `${lat.p50 ?? 0} / ${lat.p95 ?? 0} ms`, `mean=${lat.mean ?? 0} ms`],
+      ["检测延迟 P99 / Max", `${lat.p99 ?? 0} / ${lat.max ?? 0} ms`, "单进程内存开销"]
+    ].map(([l, v, sub]) => `<div class="kpi"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="sub">${esc(sub)}</div></div>`).join("");
+
+    const ruleEntries = Object.entries(s.by_rule || {});
+    const maxR = Math.max(1, ...ruleEntries.map(x => x[1]));
+    renderBars("ruleChart", ruleEntries, maxR);
+    const sevEntries = Object.entries(s.by_severity || {});
+    const maxS = Math.max(1, ...sevEntries.map(x => x[1]));
+    renderBars("sevChart", sevEntries, maxS, k => k === "critical" ? "var(--rose)" : "var(--amber)");
+
+    document.getElementById("alertsBody").innerHTML = al.alerts.map(a => `
+      <tr>
+        <td class="mono">${esc(a.alert_id)}</td>
+        <td class="mono">${esc(a.truck_id)}</td>
+        <td class="mono">${esc(a.rule_name)}</td>
+        <td>${stateBadge(a.severity)}</td>
+        <td class="mono">${esc(a.event_ts_iso)}</td>
+        <td class="mono">${esc(a.metric_value)} / ${esc(a.threshold)}</td>
+        <td>${stateBadge(a.status)}</td>
+        <td>${esc(a.message)}</td>
+        <td>${a.status === "OPEN" ? `<button class="btn ok sm" onclick="ackAlert('${esc(a.alert_id)}')">Ack</button>` : `<span class="muted">${esc(a.acknowledged_by || "")}</span>`}</td>
+      </tr>`).join("") || `<tr><td colspan="9" class="muted">暂无告警，请点击上方「注入遥测并触发闭环」。</td></tr>`;
+
+    document.getElementById("telEventsBody").innerHTML = ev.events.map(e => `
+      <tr>
+        <td class="mono">${esc(e.event_id)}</td><td class="mono">${esc(e.truck_id)}</td>
+        <td class="mono">${esc(e.event_ts_iso)}</td><td class="mono">${esc(e.route_id)}</td>
+        <td class="mono">${esc(e.speed_kmh)}</td><td class="mono">${esc(e.fuel_pct)}</td>
+        <td class="mono">${esc(e.corridor_deviation_m)}</td>
+      </tr>`).join("") || `<tr><td colspan="7" class="muted">暂无遥测数据</td></tr>`;
+  } catch (e) { toast("加载告警失败: " + e.message, "err"); }
+}
+
+async function ackAlert(id) {
+  try {
+    await api(`/api/alerts/${encodeURIComponent(id)}/ack`, { method: "POST" });
+    toast("告警已确认", "ok");
+    await loadTelemetry();
+  } catch (e) { toast("确认失败: " + e.message, "err"); }
+}
+
+async function createOrder() {
+  try {
+    const key = document.getElementById("ordKey").value.trim() || `ui-ord-${Date.now()}`;
+    const data = await api("/api/orders", {
+      method: "POST",
+      headers: { "Idempotency-Key": key },
+      body: {
+        customer_name: document.getElementById("ordCust").value,
+        item_code: document.getElementById("ordItem").value,
+        quantity: Number(document.getElementById("ordQty").value || 1),
+        amount_cents: Number(document.getElementById("ordAmt").value || 0),
+        truck_id: document.getElementById("ordTruck").value.trim() || null
+      }
+    });
+    toast(`订单 ${data.order.order_id} 已创建 (dedup=${data.deduplicated})`, "ok");
+    await loadOrdersOutbox();
+  } catch (e) { toast("创建失败: " + e.message, "err"); }
+}
+
+async function moveOrder(orderId, status, version) {
+  try {
+    await api(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+      method: "PATCH",
+      body: { status, expected_version: version, reason: `ui_${status.toLowerCase()}` }
+    });
+    toast(`订单已流转至 ${status}`, "ok");
+    await loadOrdersOutbox();
+  } catch (e) { toast(`流转被拒绝(${e.status}): ${e.message}`, "err"); }
+}
+
+async function dispatchOutbox(simFlaky, failCount) {
+  try {
+    const data = await api("/api/outbox/dispatch", {
+      method: "POST",
+      body: { limit: 100, simulate_flaky: simFlaky, fail_count: failCount, base_backoff: 0.1 }
+    });
+    document.getElementById("dispatchMsg").textContent = JSON.stringify(data.stats);
+    toast(`调度完成: delivered=${data.stats.delivered}, retried=${data.stats.retried}, dlq=${data.stats.dead_lettered}`, simFlaky ? "warn" : "ok");
+    await loadOrdersOutbox();
+  } catch (e) { toast("调度失败: " + e.message, "err"); }
+}
+
+async function replayDlq(eventId) {
+  try {
+    const data = await api("/api/outbox/replay-dlq", { method: "POST", body: eventId ? { event_id: eventId } : {} });
+    toast(`已重放 ${data.replayed} 条死信事件回 PENDING`, "ok");
+    await loadOrdersOutbox();
+  } catch (e) { toast("重放失败: " + e.message, "err"); }
+}
+
+async function loadOrdersOutbox() {
+  try {
+    const filter = document.getElementById("outboxFilter").value;
+    const [oData, qData] = await Promise.all([
+      api("/api/orders"),
+      api("/api/outbox" + (filter ? `?status=${encodeURIComponent(filter)}` : ""))
+    ]);
+    const m = qData.metrics;
+    document.getElementById("outboxKpis").innerHTML = [
+      ["PENDING", m.pending], ["PROCESSING", m.processing], ["DELIVERED", m.delivered],
+      ["DEAD_LETTER", m.dead_letter], ["inbox_applied", m.applied_total]
+    ].map(([l, v]) => `<div class="kpi"><div class="label">${l}</div><div class="value" style="font-size:18px">${v}</div></div>`).join("");
+
+    document.getElementById("ordersBody").innerHTML = oData.orders.map(o => {
+      const btns = [];
+      if (o.status === "PENDING") btns.push(`<button class="btn ok sm" onclick="moveOrder('${esc(o.order_id)}','PROCESSING',${o.version})">PROCESSING</button>`);
+      if (["PROCESSING","DELAYED"].includes(o.status)) {
+        btns.push(`<button class="btn ok sm" onclick="moveOrder('${esc(o.order_id)}','COMPLETED',${o.version})">COMPLETED</button>`);
+        if (o.status === "PROCESSING") btns.push(`<button class="btn warn sm" onclick="moveOrder('${esc(o.order_id)}','DELAYED',${o.version})">DELAYED</button>`);
+      }
+      if (["PENDING","PROCESSING","DELAYED","FAILED"].includes(o.status)) {
+        btns.push(`<button class="btn err sm" onclick="moveOrder('${esc(o.order_id)}','CANCELLED',${o.version})">CANCEL</button>`);
+      }
+      return `<tr>
+        <td class="mono">${esc(o.order_id)}</td><td class="mono">${esc(o.tenant_id)}</td>
+        <td class="mono">${esc(o.truck_id || "-")}</td>
+        <td>${esc(o.customer_name)}<div class="muted mono">${esc(o.item_code)} ×${o.quantity}</div></td>
+        <td>${stateBadge(o.status)}</td><td class="mono">v${o.version}</td>
+        <td><div class="row">${btns.join("") || '<span class="muted">终态</span>'}</div></td>
+      </tr>`;
+    }).join("") || `<tr><td colspan="7" class="muted">暂无订单</td></tr>`;
+
+    document.getElementById("outboxBody").innerHTML = qData.events.map(ev => `
+      <tr>
+        <td class="mono">${esc(ev.event_id)}</td>
+        <td class="mono">${esc(ev.event_type)}</td>
+        <td class="mono">${esc(ev.aggregate_type)}:${esc(ev.aggregate_id)}</td>
+        <td>${stateBadge(ev.status)}</td>
+        <td class="mono">${ev.attempts}/${ev.max_attempts} (r:${ev.replay_count})</td>
+        <td class="mono">${esc(ev.idempotency_key)}</td>
+        <td class="mono" style="color:#fda4af">${esc(ev.last_error || "")}</td>
+        <td>${ev.status === "DEAD_LETTER" ? `<button class="btn err sm" onclick="replayDlq('${esc(ev.event_id)}')">Replay</button>` : "-"}</td>
+      </tr>`).join("") || `<tr><td colspan="8" class="muted">暂无外盒事件</td></tr>`;
+  } catch (e) { toast("加载订单/外盒失败: " + e.message, "err"); }
+}
+
+function renderAuditCard(id, rep) {
+  const el = document.getElementById(id);
+  el.innerHTML = `<div class="row" style="margin-bottom:8px">${stateBadge(rep.is_valid ? "PASS" : "ERROR")} <span class="mono">rows=${rep.total_rows} · current=${rep.current_rows} · keys=${rep.distinct_keys}</span></div>
+  <div class="grid g4">
+    <div class="kpi"><div class="label">多重当前键</div><div class="value" style="font-size:17px">${rep.multiple_current_keys}</div></div>
+    <div class="kpi"><div class="label">重叠区间</div><div class="value" style="font-size:17px">${rep.overlapping_intervals}</div></div>
+    <div class="kpi"><div class="label">非法区间</div><div class="value" style="font-size:17px">${rep.invalid_intervals}</div></div>
+    <div class="kpi"><div class="label">开链不一致</div><div class="value" style="font-size:17px">${rep.open_flag_mismatches}</div></div>
+  </div>`;
+}
+
+async function seedShipments() {
+  try {
+    const res = await api("/api/scd2/seed-shipments", { method: "POST" });
+    toast(res.seeded ? "已载入 5 天运单拉链表快照" : "运单快照已存在", "ok");
+    await loadScd2();
+  } catch (e) { toast("载入失败: " + e.message, "err"); }
+}
+
+function setAsOf(ts, tbl) {
+  document.getElementById("asOfTs").value = ts;
+  document.getElementById("asOfTable").value = tbl;
+  runAsOf();
+}
+
+async function runAsOf() {
+  try {
+    const ts = document.getElementById("asOfTs").value.trim();
+    const tbl = document.getElementById("asOfTable").value;
+    const data = await api(`/api/scd2/as-of?ts=${encodeURIComponent(ts)}&table=${encodeURIComponent(tbl)}`);
+    document.getElementById("asOfTruckBody").innerHTML = (data.trucks || []).map(t => `
+      <tr><td class="mono">${esc(t.truck_id)}</td><td>${stateBadge(t.health_state)}</td><td>${stateBadge(t.severity)}</td>
+      <td class="mono">${esc((t.active_rules || []).join(",") || "-")}</td><td class="mono">${esc(t.valid_from)}</td><td class="mono">${esc(t.valid_to)}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">无匹配记录</td></tr>`;
+    document.getElementById("asOfShipBody").innerHTML = (data.shipments || []).map(s => `
+      <tr><td class="mono">${esc(s.shipment_id)}</td><td class="mono">${esc(s.truck_id)}</td><td>${stateBadge(s.status)}</td>
+      <td>${esc(s.hub_city)}</td><td class="mono">${esc(s.valid_from)}</td><td class="mono">${esc(s.valid_to)}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">无匹配记录</td></tr>`;
+  } catch (e) { toast("回溯查询失败: " + e.message, "err"); }
+}
+
+async function loadScd2() {
+  try {
+    const [aud, hist] = await Promise.all([api("/api/scd2/audit"), api("/api/scd2/history?table=truck")]);
+    renderAuditCard("auditTruck", aud.dim_truck_scd2);
+    renderAuditCard("auditShip", aud.dim_shipment_scd2);
+    const pa = document.getElementById("pillAudit");
+    pa.textContent = aud.is_valid ? "SCD2: PASS (0 overlaps)" : "SCD2: FAIL";
+    pa.className = aud.is_valid ? "pill ok" : "pill err";
+    document.getElementById("truckHistBody").innerHTML = (hist.history || []).map(r => `
+      <tr><td class="mono">${r.sk}</td><td class="mono">${esc(r.truck_id)}</td><td class="mono">${esc(r.route_id)}</td>
+      <td>${stateBadge(r.health_state)}</td><td>${stateBadge(r.severity)}</td>
+      <td class="mono">${esc((r.active_rules || []).join(",") || "-")}</td><td class="mono">${esc(r.updated_reason)}</td>
+      <td class="mono">${esc(r.valid_from)}</td><td class="mono">${esc(r.valid_to)}</td><td>${r.is_current ? "YES" : "NO"}</td></tr>`).join("") || `<tr><td colspan="10" class="muted">暂无车辆健康拉链记录</td></tr>`;
+    await runAsOf();
+  } catch (e) { toast("加载 SCD2 失败: " + e.message, "err"); }
+}
+
+async function loadRecEval() {
+  try {
+    const data = await api("/api/recommend/eval?k=5");
+    const m = data.metrics;
+    document.getElementById("recMeta").textContent =
+      `users=${data.dataset.num_users} (train=${data.dataset.train_users}/test=${data.dataset.test_users}), items=${data.dataset.num_items}, vocab=${data.dataset.vocab_size}, loss=${data.lr_training.initial_loss}→${data.lr_training.final_loss}, recall_cov=${data.recall.recall_coverage}`;
+    renderBars("recCompareChart", [
+      ["LR AUC", m.lr_ranker.auc, m.lr_ranker.auc.toFixed(4)],
+      ["TFIDF AUC", m.tfidf_baseline.auc, m.tfidf_baseline.auc.toFixed(4)],
+      ["POP AUC", m.popularity_baseline.auc, m.popularity_baseline.auc.toFixed(4)],
+      ["LR NDCG@5", m.lr_ranker["ndcg@5"], m.lr_ranker["ndcg@5"].toFixed(4)],
+      ["TFIDF NDCG@5", m.tfidf_baseline["ndcg@5"], m.tfidf_baseline["ndcg@5"].toFixed(4)],
+      ["LR P@5", m.lr_ranker["precision@5"], m.lr_ranker["precision@5"].toFixed(4)]
+    ], 1.0, label => label.startsWith("LR") ? "linear-gradient(90deg, var(--emerald), var(--cyan))" : label.startsWith("POP") ? "var(--rose)" : "var(--blue)");
+
+    const wEntries = Object.entries(data.lr_training.weights);
+    const maxW = Math.max(0.5, ...wEntries.map(x => Math.abs(x[1])));
+    renderBars("recWeightsChart", wEntries.map(([k, v]) => [k, v, (v >= 0 ? "+" : "") + v.toFixed(4)]), maxW,
+      (k, v) => k === "popularity" ? "var(--amber)" : v >= 0 ? "var(--emerald)" : "var(--rose)");
+  } catch (e) { toast("加载推荐评估失败(需 analyst/admin): " + e.message, "err"); }
+}
+
+async function runRecommend() {
+  try {
+    const uid = document.getElementById("recUserId").value.trim();
+    const q = new URLSearchParams({ k: document.getElementById("recK").value || "5" });
+    if (uid) q.set("user_id", uid);
+    else {
+      q.set("skills", document.getElementById("recSkills").value);
+      q.set("city", document.getElementById("recCity").value);
+    }
+    const data = await api(`/api/recommend?${q.toString()}`);
+    document.getElementById("recBody").innerHTML = data.recommendations.map(r => `
+      <tr><td class="mono">${esc(r.item_id)}</td><td>${esc(r.title)}</td><td class="mono">${esc(r.domain)}</td>
+      <td>${esc(r.city)}</td><td class="mono">${r.score.toFixed(4)}</td><td class="mono">${r.tfidf_cosine.toFixed(4)}</td>
+      <td>${r.recall_channels.map(c => `<span class="badge b-info">${esc(c)}</span>`).join(" ")}</td>
+      <td class="mono">${esc(r.tags.join(", "))}</td></tr>`).join("");
+  } catch (e) { toast("推荐查询失败: " + e.message, "err"); }
+}
+
+async function loadAuditLogs() {
+  try {
+    const ev = document.getElementById("auditFilter").value;
+    const data = await api("/api/audit-logs?limit=80" + (ev ? `&event_type=${encodeURIComponent(ev)}` : ""));
+    document.getElementById("auditBody").innerHTML = data.logs.map(l => `
+      <tr><td class="mono">${l.id}</td><td class="mono">${esc(fmtTs(l.created_at))}</td>
+      <td class="mono">${esc(l.event_type)}</td><td class="mono">${esc(l.actor || "-")}</td>
+      <td class="mono">${esc(l.tenant_id || "-")}</td><td class="mono">${esc((l.resource_type || "") + (l.resource_id ? ":" + l.resource_id : ""))}</td>
+      <td>${stateBadge(l.outcome)}</td><td class="mono">${esc(JSON.stringify(l.detail))}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">暂无审计记录</td></tr>`;
+  } catch (e) { toast("加载审计日志失败(需 analyst/admin): " + e.message, "err"); }
+}
+
+function activateTab(name) {
+  document.querySelectorAll("#tabNav button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll("section.tab").forEach(s => s.classList.toggle("active", s.id === "tab-" + name));
+  if (!state.accessToken) return;
+  if (name === "telemetry") loadTelemetry();
+  if (name === "orders") loadOrdersOutbox();
+  if (name === "scd2") loadScd2();
+  if (name === "rec") { loadRecEval(); runRecommend(); loadAuditLogs(); }
+}
+
+document.querySelectorAll("#tabNav button").forEach(btn => btn.addEventListener("click", () => activateTab(btn.dataset.tab)));
+initChips();
+loadHealth();
+refreshMe();
+</script>
+</body>
+</html>

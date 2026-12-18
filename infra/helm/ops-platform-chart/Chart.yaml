@@ -1,0 +1,16 @@
+apiVersion: v2
+name: ops-platform-chart
+description: Helm chart blueprint for ops-lakehouse-platform unified control plane
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - sso
+  - jwt
+  - rbac
+  - outbox
+  - harbor
+  - kubernetes
+maintainers:
+  - name: Su Weiwei
+    email: sww1248002362@163.com

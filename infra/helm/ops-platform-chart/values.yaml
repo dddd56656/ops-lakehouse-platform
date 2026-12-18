@@ -1,0 +1,47 @@
+replicaCount: 2
+
+image:
+  repository: harbor.internal.example/platform/ops-lakehouse-platform
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: harbor-pull-secret
+
+nameOverride: ""
+fullnameOverride: ""
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+
+env:
+  APP_ENV: "production"
+  JWT_ISSUER: "ops-lakehouse-platform"
+  JWT_ACCESS_TTL_SECONDS: "900"
+  JWT_REFRESH_TTL_SECONDS: "604800"
+  SQLITE_DB_PATH: "/data/ops_platform.db"
+
+secretRef:
+  name: ops-platform-secret
+  jwtKey: jwt-secret
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+probes:
+  path: /health
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

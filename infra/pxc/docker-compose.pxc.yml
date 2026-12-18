@@ -1,0 +1,124 @@
+# 3-Node Percona XtraDB Cluster (PXC) 8.0 reference topology.
+# Reference lab blueprint ONLY — not started automatically on developer laptops.
+# Provide real passwords via `.env` (never commit `.env` to Git!).
+
+services:
+  pxc-node1:
+    image: percona/percona-xtradb-cluster:8.0
+    container_name: pxc-node1
+    hostname: pxc-node1
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${PXC_ROOT_PASSWORD:?set PXC_ROOT_PASSWORD in .env}
+      CLUSTER_NAME: sso-pxc-cluster
+      XTRABACKUP_PASSWORD: ${PXC_XTRABACKUP_PASSWORD:?set PXC_XTRABACKUP_PASSWORD in .env}
+      CLUSTER_JOIN: ""
+    command:
+      - --wsrep-node-address=pxc-node1
+      - --wsrep-cluster-address=gcomm://
+      - --wsrep-sst-method=xtrabackup-v2
+      - --pxc-strict-mode=ENFORCING
+      - --binlog-format=ROW
+      - --default-storage-engine=InnoDB
+      - --innodb-autoinc-lock-mode=2
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    ports:
+      - "127.0.0.1:33061:3306"
+    volumes:
+      - pxc-node1-data:/var/lib/mysql
+    networks:
+      - pxc-net
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mysqladmin ping -h 127.0.0.1 -uroot -p"$${MYSQL_ROOT_PASSWORD}" --silent && mysql -N -uroot -p"$${MYSQL_ROOT_PASSWORD}" -e "SHOW STATUS LIKE 'wsrep_local_state_comment';" | grep -q "Synced"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  pxc-node2:
+    image: percona/percona-xtradb-cluster:8.0
+    container_name: pxc-node2
+    hostname: pxc-node2
+    restart: unless-stopped
+    depends_on:
+      pxc-node1:
+        condition: service_healthy
+    environment:
+      MYSQL_ROOT_PASSWORD: ${PXC_ROOT_PASSWORD:?set PXC_ROOT_PASSWORD in .env}
+      CLUSTER_NAME: sso-pxc-cluster
+      XTRABACKUP_PASSWORD: ${PXC_XTRABACKUP_PASSWORD:?set PXC_XTRABACKUP_PASSWORD in .env}
+      CLUSTER_JOIN: pxc-node1
+    command:
+      - --wsrep-node-address=pxc-node2
+      - --wsrep-sst-method=xtrabackup-v2
+      - --pxc-strict-mode=ENFORCING
+      - --binlog-format=ROW
+      - --default-storage-engine=InnoDB
+      - --innodb-autoinc-lock-mode=2
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    ports:
+      - "127.0.0.1:33062:3306"
+    volumes:
+      - pxc-node2-data:/var/lib/mysql
+    networks:
+      - pxc-net
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mysqladmin ping -h 127.0.0.1 -uroot -p"$${MYSQL_ROOT_PASSWORD}" --silent && mysql -N -uroot -p"$${MYSQL_ROOT_PASSWORD}" -e "SHOW STATUS LIKE 'wsrep_local_state_comment';" | grep -q "Synced"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
+
+  pxc-node3:
+    image: percona/percona-xtradb-cluster:8.0
+    container_name: pxc-node3
+    hostname: pxc-node3
+    restart: unless-stopped
+    depends_on:
+      pxc-node1:
+        condition: service_healthy
+      pxc-node2:
+        condition: service_healthy
+    environment:
+      MYSQL_ROOT_PASSWORD: ${PXC_ROOT_PASSWORD:?set PXC_ROOT_PASSWORD in .env}
+      CLUSTER_NAME: sso-pxc-cluster
+      XTRABACKUP_PASSWORD: ${PXC_XTRABACKUP_PASSWORD:?set PXC_XTRABACKUP_PASSWORD in .env}
+      CLUSTER_JOIN: pxc-node1,pxc-node2
+    command:
+      - --wsrep-node-address=pxc-node3
+      - --wsrep-sst-method=xtrabackup-v2
+      - --pxc-strict-mode=ENFORCING
+      - --binlog-format=ROW
+      - --default-storage-engine=InnoDB
+      - --innodb-autoinc-lock-mode=2
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    ports:
+      - "127.0.0.1:33063:3306"
+    volumes:
+      - pxc-node3-data:/var/lib/mysql
+    networks:
+      - pxc-net
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mysqladmin ping -h 127.0.0.1 -uroot -p"$${MYSQL_ROOT_PASSWORD}" --silent && mysql -N -uroot -p"$${MYSQL_ROOT_PASSWORD}" -e "SHOW STATUS LIKE 'wsrep_local_state_comment';" | grep -q "Synced"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
+
+volumes:
+  pxc-node1-data:
+  pxc-node2-data:
+  pxc-node3-data:
+
+networks:
+  pxc-net:
+    driver: bridge

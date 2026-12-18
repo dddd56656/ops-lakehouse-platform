@@ -1,0 +1,104 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sso-gateway
+  namespace: platform-sso
+  labels:
+    app.kubernetes.io/name: sso-gateway
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/part-of: ops-lakehouse-platform
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sso-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sso-gateway
+        app.kubernetes.io/part-of: ops-lakehouse-platform
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          # Replace with internal Harbor registry mirror tag built by Jenkins
+          image: harbor.internal.example/platform/ops-lakehouse-platform:1.0.0
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "ops_platform.cli", "serve"]
+          args:
+            - "--host"
+            - "0.0.0.0"
+            - "--port"
+            - "8080"
+            - "--db"
+            - "$(SQLITE_DB_PATH)"
+            - "--no-seed-demo"
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: sso-gateway-config
+          env:
+            - name: OPS_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: sso-gateway-secret
+                  key: jwt-secret
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: data-vol
+              mountPath: /data
+            - name: tmp-vol
+              mountPath: /tmp
+      imagePullSecrets:
+        - name: harbor-pull-secret
+      volumes:
+        # Reference blueprint only: for multi-replica production replace SQLite emptyDir
+        # with MySQL PXC / PostgreSQL shared backend (see docs/PXC_HA_GUIDE.md).
+        - name: data-vol
+          emptyDir: {}
+        - name: tmp-vol
+          emptyDir: {}
